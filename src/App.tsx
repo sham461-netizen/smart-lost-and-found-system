@@ -97,7 +97,7 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
 // 3. REAL AI VISION (FACE DETECTOR) + ARABIC/ENGLISH OCR AUTO-FILL & BLUR
 // ============================================================================
 
-    async function processDocumentWithAI(
+  async function processDocumentWithAI(
   file: File,
   holderName: string
 ): Promise<{
@@ -138,11 +138,11 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
           ctx.beginPath();
           ctx.roundRect(rx, ry, rw, rh, 5);
           ctx.clip();
-          ctx.filter = 'blur(18px)';
+          ctx.filter = 'blur(20px)';
           ctx.drawImage(canvas, rx, ry, rw, rh, rx, ry, rw, rh);
           ctx.drawImage(canvas, rx, ry, rw, rh, rx, ry, rw, rh);
           ctx.filter = 'none';
-          ctx.fillStyle = 'rgba(245, 240, 232, 0.35)';
+          ctx.fillStyle = 'rgba(245, 240, 232, 0.42)';
           ctx.fillRect(rx, ry, rw, rh);
           ctx.restore();
           detectedCount++;
@@ -159,16 +159,17 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
             });
           }
           if ((window as any).Tesseract) {
-            const result = await (window as any).Tesseract.recognize(canvas, 'ara+eng');
+            const result = await (window as any).Tesseract.recognize(canvas, 'eng+ara');
             const fullText: string = result?.data?.text || '';
             const words = result?.data?.words || [];
 
-            if (/جواز|passport/i.test(fullText)) extractedType = 'Passport';
-            else if (/جامعة|كلية|طالب|university|student/i.test(fullText)) extractedType = 'Academic Certificate';
-            else if (/رخصة|قيادة|license|driving/i.test(fullText)) extractedType = 'Driving License';
-            else if (/بطاقة|هوية|قومي|national|identity/i.test(fullText)) extractedType = 'National ID';
+            if (/جواز|passport|P= 2 && surname.length >= 2) {
+                extractedName = given + ' ' + surname;
+              }
+            }
 
-            const numMatches = fullText.match(/[\d٠-٩]{5,}/g);
+            // Extract clean 4 digits from 6+ digit ID/Passport number
+            const numMatches = fullText.match(/[\d٠-٩]{6,}/g);
             if (numMatches && numMatches.length > 0) {
               const cleanNum = numMatches[0].replace(/[٠-٩]/g, (d) =>
                 '٠١٢٣٤٥٦٧٨٩'.indexOf(d).toString()
@@ -176,18 +177,8 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
               extractedLast4 = cleanNum.slice(-4);
             }
 
-            const lines = result?.data?.lines || [];
-            for (const line of lines) {
-              const t = (line.text || '').replace(/^(الاسم|Name|Mr\.|Mrs\.|السيد)\s*[:\/]?\s*/i, '').trim();
-              if (!/[\d٠-٩<]/.test(t) && t.split(/\s+/).length >= 2 && t.length <= 32) {
-                if (!/(جمهورية|بطاقة|جواز|جامعة|كلية|تاريخ|الجنسية|الوظيفة|محكمة|وزارة|Republic|Passport|Ministry|Occupation|Justice|Card)/i.test(t)) {
-                  extractedName = t;
-                  break;
-                }
-              }
-            }
-
-            const activeName = (extractedName || holderName).toLowerCase().split(/\s+/).filter(Boolean);
+            // Blur every sensitive word except First Name & Last Name
+            const activeName = (holderName || extractedName).toLowerCase().split(/\s+/).filter(Boolean);
             const first = activeName[0] || '';
             const last = activeName.length > 1 ? activeName[activeName.length - 1] : '';
 
@@ -206,12 +197,13 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
           }
         } catch {}
 
+        // Guaranteed Portrait & MRZ Privacy Blur
         if (extractedType === 'Passport') {
-          applyHeavyBlur(w * 0.03, h * 0.10, w * 0.28, h * 0.56);
-          applyHeavyBlur(w * 0.03, h * 0.78, w * 0.94, h * 0.18);
+          applyHeavyBlur(w * 0.03, h * 0.08, w * 0.28, h * 0.58);
+          applyHeavyBlur(w * 0.02, h * 0.70, w * 0.96, h * 0.26);
         } else {
-          applyHeavyBlur(w * 0.03, h * 0.12, w * 0.27, h * 0.54);
-          applyHeavyBlur(w * 0.68, h * 0.12, w * 0.28, h * 0.54);
+          applyHeavyBlur(w * 0.03, h * 0.10, w * 0.28, h * 0.56);
+          applyHeavyBlur(w * 0.68, h * 0.10, w * 0.28, h * 0.56);
         }
 
         ctx.fillStyle = 'rgba(107, 29, 47, 0.90)';
@@ -222,7 +214,7 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
         ctx.fillText('AI PRIVACY SHIELD: ONLY FIRST & LAST NAME VISIBLE (' + detectedCount + ' PROTECTED)', w / 2, h - 6);
 
         resolve({
-          dataUrl: canvas.toDataURL('image/jpeg', 0.70),
+          dataUrl: canvas.toDataURL('image/jpeg', 0.72),
           detectedCount,
           extractedName,
           extractedLast4,
@@ -234,6 +226,7 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
     reader.readAsDataURL(file);
   });
 }
+
 
 
 
@@ -322,6 +315,15 @@ export function App() {
   useEffect(() => {
     fetchDocs();
   }, []);
+  
+  useEffect(() => {
+    if (!selectedDoc) return;
+    const timer = setInterval(async () => {
+      const res = await fetch(SUPABASE_URL + '/rest/v1/messages?doc_id=eq.' + selectedDoc.id + '&order=created_at.asc', { headers });
+      if (res.ok) setMessages(await res.json());
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [selectedDoc]);
 
   // Compute Smart Matches across active reports
   const smartMatches = useMemo(() => {
@@ -1625,6 +1627,20 @@ export function App() {
                     </div>
                   </div>
                 )}
+                              {selectedDoc.report_status === 'resolved' && (
+                  <div className="p-4 rounded-xl bg-gradient-to-br from-[#FAF7F2] to-emerald-50 border-2 border-[#C59B27] space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between font-bold text-[#6B1D2F]">
+                      <span>{isAr ? 'شهادة إثبات تسليم وثيقة رسمية' : 'Official Handover Certificate'}</span>
+                      <BadgeCheck className="w-5 h-5 text-emerald-700" />
+                    </div>
+                    <p className="text-gray-700">
+                      {isAr ? 'تم توثيق استلام الوثيقة بنجاح عبر رمز OTP المعتمد.' : 'Document handover verified via authorized OTP.'}
+                    </p>
+                    <p className="font-mono text-[11px] text-gray-500">
+                      REF: SLF-{selectedDoc.id.slice(0, 8).toUpperCase()} • {new Date().toLocaleDateString()}
+                    </p>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1636,4 +1652,3 @@ export function App() {
 
 export default App;
 
-  
