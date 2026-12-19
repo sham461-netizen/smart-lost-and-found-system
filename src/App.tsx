@@ -96,7 +96,8 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
 // ============================================================================
 // 3. REAL AI VISION (FACE DETECTOR) + ARABIC/ENGLISH OCR AUTO-FILL & BLUR
 // ============================================================================
-async function processDocumentWithAI(
+
+        async function processDocumentWithAI(
   file: File,
   holderName: string
 ): Promise<{
@@ -104,6 +105,7 @@ async function processDocumentWithAI(
   detectedCount: number;
   extractedName: string;
   extractedLast4: string;
+  extractedType: string;
 }> {
   return new Promise((resolve) => {
     const reader = new FileReader();
@@ -111,7 +113,7 @@ async function processDocumentWithAI(
       const img = new Image();
       img.onload = async () => {
         const canvas = document.createElement('canvas');
-        const maxW = 650;
+        const maxW = 750;
         const scale = Math.min(1, maxW / img.width);
         canvas.width = Math.round(img.width * scale);
         canvas.height = Math.round(img.height * scale);
@@ -123,71 +125,29 @@ async function processDocumentWithAI(
         let detectedCount = 0;
         let extractedName = '';
         let extractedLast4 = '';
+        let extractedType = '';
 
         const applyTrueBlur = (x: number, y: number, bw: number, bh: number) => {
-          const pad = 4;
-          const rx = Math.max(0, x - pad);
-          const ry = Math.max(0, y - pad);
-          const rw = Math.min(w - rx, bw + pad * 2);
-          const rh = Math.min(h - ry, bh + pad * 2);
-          if (rw <= 2 || rh <= 2) return;
+          const rx = Math.max(0, x - 2);
+          const ry = Math.max(0, y - 2);
+          const rw = Math.min(w - rx, bw + 4);
+          const rh = Math.min(h - ry, bh + 4);
+          if (rw <= 2 || rh <= 2 || rw > w * 0.96 || rh > h * 0.45) return;
 
           ctx.save();
           ctx.beginPath();
-          ctx.roundRect(rx, ry, rw, rh, 6);
+          ctx.roundRect(rx, ry, rw, rh, 4);
           ctx.clip();
-          ctx.filter = 'blur(16px)';
+          ctx.filter = 'blur(14px)';
           ctx.drawImage(canvas, rx, ry, rw, rh, rx, ry, rw, rh);
           ctx.drawImage(canvas, rx, ry, rw, rh, rx, ry, rw, rh);
           ctx.filter = 'none';
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
           ctx.fillRect(rx, ry, rw, rh);
           ctx.restore();
           detectedCount++;
         };
 
-        // Step A: Native FaceDetector + Skin-Tone Portrait Scanner
-        let faceFound = false;
-        try {
-          if ('FaceDetector' in window) {
-            const detector = new (window as any).FaceDetector({ fastMode: true });
-            const faces = await detector.detect(canvas);
-            if (faces && faces.length > 0) {
-              faces.forEach((f: any) => {
-                const b = f.boundingBox;
-                applyTrueBlur(b.x - b.width * 0.15, b.y - b.height * 0.2, b.width * 1.3, b.height * 1.45);
-              });
-              faceFound = true;
-            }
-          }
-        } catch {}
-
-        if (!faceFound) {
-          const imgData = ctx.getImageData(0, 0, w, h).data;
-          let minX = w, minY = h, maxX = 0, maxY = 0, skinPixels = 0;
-          for (let py = Math.floor(h * 0.05); py < Math.floor(h * 0.72); py += 3) {
-            for (let px = 0; px < w; px += 3) {
-              const idx = (py * w + px) * 4;
-              const r = imgData[idx], g = imgData[idx + 1], b = imgData[idx + 2];
-              const isSkin =
-                r > 95 && g > 40 && b > 20 &&
-                r > g && r > b && Math.abs(r - g) > 15 &&
-                Math.max(r, g, b) - Math.min(r, g, b) > 15;
-              if (isSkin) {
-                skinPixels++;
-                if (px < minX) minX = px;
-                if (py < minY) minY = py;
-                if (px > maxX) maxX = px;
-                if (py > maxY) maxY = py;
-              }
-            }
-          }
-          if (skinPixels > 120 && maxX > minX && maxY > minY) {
-            applyTrueBlur(minX - 12, minY - 18, maxX - minX + 24, maxY - minY + 34);
-          }
-        }
-
-        // Step B: Arabic & English OCR Text Extraction (Auto-Fill + Selective Blur)
         try {
           if (!(window as any).Tesseract) {
             await new Promise<void>((res) => {
@@ -200,66 +160,86 @@ async function processDocumentWithAI(
           }
           if ((window as any).Tesseract) {
             const result = await (window as any).Tesseract.recognize(canvas, 'ara+eng');
+            const fullText: string = result?.data?.text || '';
+            const words = result?.data?.words || [];
+
+            if (/جواز|passport/i.test(fullText)) extractedType = 'Passport';
+            else if (/جامعة|كلية|طالب|university|student/i.test(fullText)) extractedType = 'Academic Certificate';
+            else if (/رخصة|قيادة|license|driving/i.test(fullText)) extractedType = 'Driving License';
+            else if (/بطاقة|هوية|قومي|national|identity/i.test(fullText)) extractedType = 'National ID';
+
+            const numMatches = fullText.match(/[\d٠-٩]{5,}/g);
+            if (numMatches && numMatches.length > 0) {
+              const cleanNum = numMatches[0].replace(/[٠-٩]/g, (d) =>
+                '٠١٢٣٤٥٦٧٨٩'.indexOf(d).toString()
+              );
+              extractedLast4 = cleanNum.slice(-4);
+            }
+
             const lines = result?.data?.lines || [];
-            const nameTokens = holderName.trim().toLowerCase().split(/\s+/).filter(Boolean);
-            const firstName = nameTokens[0] || '';
-            const lastName = nameTokens.length > 1 ? nameTokens[nameTokens.length - 1] : '';
-
-            lines.forEach((line: any) => {
-              const text = (line.text || '').trim();
-              if (!text) return;
-
-              // Extract last 4 digits automatically from ID/Passport numbers
-              const digitMatch = text.match(/[\d٠-٩]{5,}/);
-              if (digitMatch && !extractedLast4) {
-                const normalized = digitMatch[0].replace(/[٠-٩]/g, (d) =>
-                  '٠١٢٣٤٥٦٧٨٩'.indexOf(d).toString()
-                );
-                extractedLast4 = normalized.slice(-4);
-              }
-
-              // Extract candidate holder name if Arabic/English letters without numbers
-              if (!extractedName && !/[\d٠-٩]/.test(text) && text.split(/\s+/).length >= 2 && text.length <= 32) {
-                if (!/(جمهورية|بطاقة|جواز|جامعة|كلية|تاريخ|Republic|Passport|Card)/i.test(text)) {
-                  extractedName = text;
+            for (const line of lines) {
+              const t = (line.text || '').trim();
+              if (!/[\d٠-٩<]/.test(t) && t.split(/\s+/).length >= 2 && t.length <= 32) {
+                if (!/(جمهورية|بطاقة|جواز|جامعة|كلية|تاريخ|الجنسية|Republic|Passport|Ministry|Card)/i.test(t)) {
+                  extractedName = t;
+                  break;
                 }
               }
+            }
 
-              const hasNumbers = /[\d٠-٩]{2,}/.test(text);
-              const isSensitiveField = /(الأم|الام|الرقم|تاريخ|ميلاد|عنوان|بطاقة|جواز|mother|birth|id|no|passport)/i.test(text);
-              const isMRZ = text.includes('<<') || text.length > 22;
+            const activeName = (extractedName || holderName).toLowerCase().split(/\s+/).filter(Boolean);
+            const first = activeName[0] || '';
+            const last = activeName.length > 1 ? activeName[activeName.length - 1] : '';
 
-              if (hasNumbers || isSensitiveField || isMRZ) {
-                const { x0, y0, x1, y1 } = line.bbox;
+            words.forEach((word: any) => {
+              const wt = (word.text || '').trim();
+              const lower = wt.toLowerCase();
+              const isKeepName = (first && lower.includes(first)) || (last && lower.includes(last));
+              const isSensitive =
+                /[\d٠-٩]{2,}/.test(wt) ||
+                wt.includes('<<') ||
+                /(الأم|الام|الرقم|mother|birth)/i.test(wt);
+
+              if (!isKeepName && isSensitive) {
+                const { x0, y0, x1, y1 } = word.bbox;
                 applyTrueBlur(x0, y0, x1 - x0, y1 - y0);
-              } else if (line.words && line.words.length >= 3) {
-                line.words.forEach((word: any) => {
-                  const wt = (word.text || '').trim().toLowerCase();
-                  const keep =
-                    (firstName && wt.includes(firstName)) ||
-                    (lastName && wt.includes(lastName));
-                  if (!keep && wt.length >= 2) {
-                    const { x0, y0, x1, y1 } = word.bbox;
-                    applyTrueBlur(x0, y0, x1 - x0, y1 - y0);
-                  }
-                });
               }
             });
           }
         } catch {}
 
+        let faceFound = false;
+        try {
+          if ('FaceDetector' in window) {
+            const detector = new (window as any).FaceDetector({ fastMode: true });
+            const faces = await detector.detect(canvas);
+            if (faces && faces.length > 0) {
+              faces.forEach((f: any) => {
+                const b = f.boundingBox;
+                applyTrueBlur(b.x - b.width * 0.12, b.y - b.height * 0.18, b.width * 1.25, b.height * 1.4);
+              });
+              faceFound = true;
+            }
+          }
+        } catch {}
+
+        if (!faceFound) {
+          applyTrueBlur(w * 0.04, h * 0.14, w * 0.25, h * 0.46);
+        }
+
         ctx.fillStyle = 'rgba(107, 29, 47, 0.88)';
-        ctx.fillRect(0, h - 22, w, 22);
+        ctx.fillRect(0, h - 20, w, 20);
         ctx.fillStyle = '#FAF7F2';
         ctx.font = 'bold 10px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('AI VISION & OCR BLUR ACTIVE (' + detectedCount + ' AREAS PROTECTED)', w / 2, h - 7);
+        ctx.fillText('AI OCR AUTO-FILL & SELECTIVE BLUR (' + detectedCount + ' SENSITIVE ITEMS)', w / 2, h - 6);
 
         resolve({
-          dataUrl: canvas.toDataURL('image/jpeg', 0.68),
+          dataUrl: canvas.toDataURL('image/jpeg', 0.72),
           detectedCount,
           extractedName,
           extractedLast4,
+          extractedType,
         });
       };
       img.src = e.target?.result as string;
@@ -432,11 +412,13 @@ export function App() {
       return;
     }
     setIsRedacting(true);
-    const result = await processDocumentWithAI(file, repName);
+        const result = await processDocumentWithAI(file, repName);
     setRepImage(result.dataUrl);
-    if (!repName.trim() && result.extractedName) setRepName(result.extractedName);
-    if (!repLast4.trim() && result.extractedLast4) setRepLast4(result.extractedLast4);
+    if (result.extractedName) setRepName(result.extractedName);
+    if (result.extractedLast4) setRepLast4(result.extractedLast4);
+    if (result.extractedType) setRepType(result.extractedType);
     setIsRedacting(false);
+
     showToast(
       isAr
         ? 'تم فحص الوثيقة بالذكاء الاصطناعي (OCR) وتغطية ' + result.detectedCount + ' مناطق حساسة ضبابياً'
