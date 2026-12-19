@@ -59,7 +59,7 @@ const DOC_TYPES = [
   { id: 'Passport', ar: 'جواز سفر', en: 'Passport' },
   { id: 'National ID', ar: 'بطاقة رقم قومي / هوية', en: 'National ID Card' },
   { id: 'Driving License', ar: 'رخصة قيادة', en: 'Driving License' },
-  { id: 'Academic Certificate', ar: 'شهادة جامعية / أكاديمية', en: 'Academic Certificate' },
+  { id: 'Student Card', ar: 'بطاقة طالب جامعي', en: 'University Student Card' },
   { id: 'Bank Card', ar: 'بطاقة بنكية', en: 'Bank / Credit Card' },
   { id: 'Residency / Visa', ar: 'بطاقة إقامة / تأشيرة', en: 'Residency / Visa' },
   { id: 'Health Insurance', ar: 'بطاقة تأمين صحي', en: 'Health Insurance Card' },
@@ -113,7 +113,7 @@ async function processDocumentWithAI(
       const img = new Image();
       img.onload = async () => {
         const canvas = document.createElement('canvas');
-        const maxW = 550;
+        const maxW = 800;
         const scale = Math.min(1, maxW / img.width);
         canvas.width = Math.round(img.width * scale);
         canvas.height = Math.round(img.height * scale);
@@ -129,23 +129,13 @@ async function processDocumentWithAI(
         let ocrDone = false;
 
         const applyHeavyBlur = (x: number, y: number, bw: number, bh: number) => {
-          const rx = Math.max(0, x - 3);
-          const ry = Math.max(0, y - 3);
-          const rw = Math.min(w - rx, bw + 6);
-          const rh = Math.min(h - ry, bh + 6);
+          const rx = Math.max(0, x - 4);
+          const ry = Math.max(0, y - 4);
+          const rw = Math.min(w - rx, bw + 8);
+          const rh = Math.min(h - ry, bh + 8);
           if (rw <= 2 || rh <= 2) return;
-
-          ctx.save();
-          ctx.beginPath();
-          ctx.roundRect(rx, ry, rw, rh, 5);
-          ctx.clip();
-          ctx.filter = 'blur(20px)';
-          ctx.drawImage(canvas, rx, ry, rw, rh, rx, ry, rw, rh);
-          ctx.drawImage(canvas, rx, ry, rw, rh, rx, ry, rw, rh);
-          ctx.filter = 'none';
-          ctx.fillStyle = 'rgba(245, 240, 232, 0.42)';
+          ctx.fillStyle = 'rgba(60, 28, 38, 0.96)';
           ctx.fillRect(rx, ry, rw, rh);
-          ctx.restore();
           detectedCount++;
         };
 
@@ -160,25 +150,31 @@ async function processDocumentWithAI(
             });
           }
           if ((window as any).Tesseract) {
-            const result = await (window as any).Tesseract.recognize(canvas, 'eng+ara');
+            const ow = 1600;
+            const oc = document.createElement('canvas');
+            oc.width = ow;
+            oc.height = Math.round((img.height / img.width) * ow);
+            const octx = oc.getContext('2d')!;
+            octx.filter = 'grayscale(1) contrast(1.5)';
+            octx.drawImage(img, 0, 0, oc.width, oc.height);
+            const result = await (window as any).Tesseract.recognize(oc, 'ara+eng');
             ocrDone = true;
             const fullText: string = result?.data?.text || '';
             const words = result?.data?.words || [];
+            const k = w / ow;
 
            if (/جواز|passport/i.test(fullText)) extractedType = 'Passport';
-            else if (/جامعة|كلية|طالب|university|student/i.test(fullText)) extractedType = 'Academic Certificate';
+            else if (/طالب|student|جامعة|كلية|university/i.test(fullText)) extractedType = 'Student Card';
             else if (/رخصة|قيادة|license|driving/i.test(fullText)) extractedType = 'Driving License';
             else if (/بطاقة|هوية|قومي|national|identity/i.test(fullText)) extractedType = 'National ID';
 
 
 
             // Extract clean 4 digits from 6+ digit ID/Passport number
-            const numMatches = fullText.match(/[\d٠-٩]{6,}/g);
+            const latin = fullText.replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d).toString());
+            const numMatches = latin.match(/\d[\d\s-]{5,}\d/g);
             if (numMatches && numMatches.length > 0) {
-              const cleanNum = numMatches[0].replace(/[٠-٩]/g, (d) =>
-                '٠١٢٣٤٥٦٧٨٩'.indexOf(d).toString()
-              );
-              extractedLast4 = cleanNum.slice(-4);
+              extractedLast4 = numMatches[0].replace(/\D/g, '').slice(-4);
             }
 
             // Blur every sensitive word except First Name & Last Name
@@ -195,7 +191,7 @@ async function processDocumentWithAI(
 
               if (!isFirstOrLast && wt.length >= 2) {
                 const { x0, y0, x1, y1 } = word.bbox;
-                applyHeavyBlur(x0, y0, x1 - x0, y1 - y0);
+                applyHeavyBlur(x0 * k, y0 * k, (x1 - x0) * k, (y1 - y0) * k);
               }
             });
           }
@@ -235,6 +231,68 @@ async function processDocumentWithAI(
 // ============================================================================
 // 4. MAIN APPLICATION COMPONENT & STATE MANAGEMENT
 // ============================================================================
+function ExtraMask({ src, onDone }: { src: string; onDone: (url: string) => void }) {
+  type Pt = { x: number; y: number };
+  const cref = React.useRef<HTMLCanvasElement>(null);
+  const imgRef = React.useRef<HTMLImageElement | null>(null);
+  const startRef = React.useRef<Pt | null>(null);
+
+  useEffect(() => {
+    const im = new Image();
+    im.onload = () => {
+      const c = cref.current;
+      if (!c) return;
+      c.width = im.width;
+      c.height = im.height;
+      c.getContext('2d')!.drawImage(im, 0, 0);
+      imgRef.current = im;
+    };
+    im.src = src;
+  }, [src]);
+
+  const pos = (e: React.PointerEvent<HTMLCanvasElement>): Pt => {
+    const c = cref.current!;
+    const r = c.getBoundingClientRect();
+    return { x: ((e.clientX - r.left) * c.width) / r.width, y: ((e.clientY - r.top) * c.height) / r.height };
+  };
+  const box = (a: Pt, b: Pt) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) });
+  const paint = (a: Pt, b: Pt, alpha: number) => {
+    const c = cref.current!;
+    const ctx = c.getContext('2d')!;
+    const r = box(a, b);
+    ctx.drawImage(imgRef.current!, 0, 0);
+    ctx.fillStyle = 'rgba(60, 28, 38, ' + alpha + ')';
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    return r;
+  };
+
+  return (
+    <canvas
+      ref={cref}
+      style={{ touchAction: 'none' }}
+      className="w-full rounded-xl border border-[#6B1D2F]/30 bg-white"
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        startRef.current = pos(e);
+      }}
+      onPointerMove={(e) => {
+        if (startRef.current && imgRef.current) paint(startRef.current, pos(e), 0.6);
+      }}
+      onPointerUp={(e) => {
+        const s0 = startRef.current;
+        startRef.current = null;
+        if (!s0 || !imgRef.current) return;
+        const r = paint(s0, pos(e), r0(s0, pos(e)) ? 0.96 : 0);
+        if (r.w >= 6 && r.h >= 6) onDone(cref.current!.toDataURL('image/jpeg', 0.8));
+      }}
+    />
+  );
+  function r0(a: Pt, b: Pt) {
+    const r = box(a, b);
+    return r.w >= 6 && r.h >= 6;
+  }
+}
+
 export function App() {
   const [lang, setLang] = useState<'ar' | 'en'>('ar');
   const [tab, setTab] = useState<'browse' | 'report' | 'admin'>('browse');
@@ -401,6 +459,11 @@ export function App() {
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!repName.trim()) {
+      showToast(isAr ? 'اكتب اسم صاحب الوثيقة أولاً ثم ارفع الصورة' : 'Type the holder name first, then upload the photo');
+      e.target.value = '';
+      return;
+    }
     if (file.size > 6 * 1024 * 1024) {
       showToast(isAr ? 'حجم الصورة كبير جداً (الحد الأقصى 6 ميجا)' : 'Image too large (max 6MB)');
       return;
@@ -1017,16 +1080,12 @@ export function App() {
               )}
               {repImage && (
                 <div className="space-y-1.5 pt-2">
-                  <img
-                    src={repImage}
-                    alt="AI Protected Preview"
-                    className="w-full max-h-52 object-contain rounded-xl border border-[#6B1D2F]/30 bg-white"
-                  />
+                  <ExtraMask src={repImage} onDone={setRepImage} />
                   <p className="text-[11px] text-emerald-700 font-bold flex items-center gap-1">
                     <Lock className="w-3.5 h-3.5" />
                     {isAr
-                      ? 'تم تمويه الصورة الشخصية والأرقام الحساسة ضبابياً ولا يمكن كشفها'
-                      : 'Portrait and sensitive numbers blurred & locked'}
+                      ? 'راجع الصورة: إذا بقي أي رقم أو نص ظاهر غير الاسم الأول والأخير، ارسم مربعاً فوقه بإصبعك لتغطيته'
+                      : 'Review: if any other text or number is visible, drag a box over it to cover it'}
                   </p>
                 </div>
               )}
@@ -1092,7 +1151,7 @@ export function App() {
                   pattern="\d{4}"
                   value={repLast4}
                   onChange={(e) => setRepLast4(e.target.value.replace(/\D/g, ''))}
-                  placeholder="1742"
+                  placeholder="0000"
                   className="w-full px-3 py-2.5 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs font-mono"
                 />
               </div>
