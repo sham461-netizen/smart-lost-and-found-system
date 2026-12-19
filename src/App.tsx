@@ -96,8 +96,7 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
 // ============================================================================
 // 3. REAL AI VISION (FACE DETECTOR) + ARABIC/ENGLISH OCR AUTO-FILL & BLUR
 // ============================================================================
-
-  async function processDocumentWithAI(
+async function processDocumentWithAI(
   file: File,
   holderName: string
 ): Promise<{
@@ -163,10 +162,12 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
             const fullText: string = result?.data?.text || '';
             const words = result?.data?.words || [];
 
-            if (/جواز|passport|P= 2 && surname.length >= 2) {
-                extractedName = given + ' ' + surname;
-              }
-            }
+           if (/جواز|passport/i.test(fullText)) extractedType = 'Passport';
+            else if (/جامعة|كلية|طالب|university|student/i.test(fullText)) extractedType = 'Academic Certificate';
+            else if (/رخصة|قيادة|license|driving/i.test(fullText)) extractedType = 'Driving License';
+            else if (/بطاقة|هوية|قومي|national|identity/i.test(fullText)) extractedType = 'National ID';
+
+
 
             // Extract clean 4 digits from 6+ digit ID/Passport number
             const numMatches = fullText.match(/[\d٠-٩]{6,}/g);
@@ -226,9 +227,6 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
     reader.readAsDataURL(file);
   });
 }
-
-
-
 
 // ============================================================================
 // 4. MAIN APPLICATION COMPONENT & STATE MANAGEMENT
