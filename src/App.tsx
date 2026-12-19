@@ -277,7 +277,7 @@ export function App() {
     const adminUser: AppUser = { name: 'مدير النظام', email: 'admin@slf.gov', role: 'admin' };
     setUser(adminUser);
     localStorage.setItem('slf_user', JSON.stringify(adminUser));
-يُرجى استخدام الرمز البرمجي بحذر.
+    
 setAuthModal(false);
 setTab('admin');
 showToast(isAr ? 'تم تفعيل وضع مدير النظام بنجاح' : 'Admin mode activated');
