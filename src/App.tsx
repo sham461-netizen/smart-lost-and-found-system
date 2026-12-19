@@ -103,7 +103,7 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
 // Real AI Vision & OCR Document Redaction Engine
 async function applyMandatoryAIRedaction(
   file: File,
-  docType: string,
+  _docType: string,
   holderName: string
 ): Promise<{ dataUrl: string; detectedCount: number }> {
   return new Promise((resolve) => {
@@ -112,10 +112,10 @@ async function applyMandatoryAIRedaction(
       const img = new Image();
       img.onload = async () => {
         const canvas = document.createElement('canvas');
-        const maxW = 550;
+        const maxW = 650;
         const scale = Math.min(1, maxW / img.width);
-        canvas.width = img.width * scale;
-        canvas.height = img.height * scale;
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
         const ctx = canvas.getContext('2d')!;
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
@@ -123,82 +123,130 @@ async function applyMandatoryAIRedaction(
         const h = canvas.height;
         let detectedCount = 0;
 
-        const redactBox = (x: number, y: number, bw: number, bh: number, tag: string) => {
+        // True Frosted Gaussian Blur Helper (No ugly solid boxes)
+        const applyTrueBlur = (x: number, y: number, bw: number, bh: number) => {
+          const pad = 4;
+          const rx = Math.max(0, x - pad);
+          const ry = Math.max(0, y - pad);
+          const rw = Math.min(w - rx, bw + pad * 2);
+          const rh = Math.min(h - ry, bh + pad * 2);
+          if (rw <= 2 || rh <= 2) return;
+
           ctx.save();
-          ctx.filter = 'blur(14px)';
-          ctx.drawImage(canvas, x, y, bw, bh, x, y, bw, bh);
+          ctx.beginPath();
+          ctx.roundRect(rx, ry, rw, rh, 6);
+          ctx.clip();
+          ctx.filter = 'blur(16px)';
+          ctx.drawImage(canvas, rx, ry, rw, rh, rx, ry, rw, rh);
+          ctx.drawImage(canvas, rx, ry, rw, rh, rx, ry, rw, rh);
           ctx.filter = 'none';
-          ctx.fillStyle = 'rgba(107, 29, 47, 0.88)';
-          ctx.fillRect(x, y, bw, bh);
-          ctx.fillStyle = '#FAF7F2';
-          ctx.font = 'bold 9px sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(tag, x + bw / 2, y + bh / 2 + 3);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+          ctx.fillRect(rx, ry, rw, rh);
           ctx.restore();
           detectedCount++;
         };
 
-        // Dynamic OCR Text & Sensitive Numbers Detection via Tesseract.js
+        // 1. REAL FACE DETECTION (Native FaceDetector + Skin-Tone Cluster Fallback)
+        let faceFound = false;
+        try {
+          if ('FaceDetector' in window) {
+            const detector = new (window as any).FaceDetector({ fastMode: true });
+            const faces = await detector.detect(canvas);
+            if (faces && faces.length > 0) {
+              faces.forEach((f: any) => {
+                const b = f.boundingBox;
+                applyTrueBlur(b.x - b.width * 0.15, b.y - b.height * 0.2, b.width * 1.3, b.height * 1.45);
+              });
+              faceFound = true;
+            }
+          }
+        } catch {}
+
+        if (!faceFound) {
+          const imgData = ctx.getImageData(0, 0, w, h).data;
+          let minX = w, minY = h, maxX = 0, maxY = 0, skinPixels = 0;
+          for (let py = Math.floor(h * 0.05); py < Math.floor(h * 0.72); py += 3) {
+            for (let px = 0; px < w; px += 3) {
+              const idx = (py * w + px) * 4;
+              const r = imgData[idx], g = imgData[idx + 1], b = imgData[idx + 2];
+              const isSkin =
+                r > 95 && g > 40 && b > 20 &&
+                r > g && r > b && Math.abs(r - g) > 15 &&
+                Math.max(r, g, b) - Math.min(r, g, b) > 15;
+              if (isSkin) {
+                skinPixels++;
+                if (px < minX) minX = px;
+                if (py < minY) minY = py;
+                if (px > maxX) maxX = px;
+                if (py > maxY) maxY = py;
+              }
+            }
+          }
+          if (skinPixels > 120 && maxX > minX && maxY > minY) {
+            applyTrueBlur(minX - 12, minY - 18, maxX - minX + 24, maxY - minY + 34);
+          }
+        }
+
+        // 2. REAL ARABIC + ENGLISH OCR SENSITIVE FIELD DETECTION
         try {
           if (!(window as any).Tesseract) {
             await new Promise<void>((res) => {
               const s = document.createElement('script');
-              s.src = 'https://jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+              s.src = 'https://' + 'cdn.jsdelivr.net' + '/npm/tesseract.js@5/dist/tesseract.min.js';
               s.onload = () => res();
               s.onerror = () => res();
               document.head.appendChild(s);
             });
           }
           if ((window as any).Tesseract) {
-            const result = await (window as any).Tesseract.recognize(canvas, 'eng+ara');
-            const words = result?.data?.words || [];
-            const nameTokens = holderName.toLowerCase().split(/\s+/).filter(Boolean);
+            const result = await (window as any).Tesseract.recognize(canvas, 'ara+eng');
+            const lines = result?.data?.lines || [];
+            const nameTokens = holderName.trim().toLowerCase().split(/\s+/).filter(Boolean);
             const firstName = nameTokens[0] || '';
-            const lastName = nameTokens[nameTokens.length - 1] || '';
+            const lastName = nameTokens.length > 1 ? nameTokens[nameTokens.length - 1] : '';
 
-            words.forEach((word: any) => {
-              const txt = (word.text || '').trim();
-              const lower = txt.toLowerCase();
-              const isFirstOrLast =
-                (firstName && lower.includes(firstName)) ||
-                (lastName && lower.includes(lastName));
-              const hasSensitiveDigits = /\d{3,}/.test(txt) || /[\/\-]\d{2,}/.test(txt);
-              const isMRZ = txt.includes('<<') || txt.length > 14;
+            lines.forEach((line: any) => {
+              const text = (line.text || '').trim();
+              if (!text) return;
 
-              if (!isFirstOrLast && (hasSensitiveDigits || isMRZ)) {
-                const { x0, y0, x1, y1 } = word.bbox;
-                redactBox(x0 - 4, y0 - 3, x1 - x0 + 8, y1 - y0 + 6, 'AI OCR MASKED');
+              const hasNumbers = /[\d٠-٩]{2,}/.test(text);
+              const isMotherOrIdField = /(الأم|الام|الرقم|تاريخ|ميلاد|عنوان|بطاقة|جواز|mother|birth|id|no|passport)/i.test(text);
+              const isMRZ = text.includes('<<') || text.length > 22;
+
+              if (hasNumbers || isMotherOrIdField || isMRZ) {
+                const { x0, y0, x1, y1 } = line.bbox;
+                applyTrueBlur(x0, y0, x1 - x0, y1 - y0);
+              } else if (line.words && line.words.length >= 3) {
+                line.words.forEach((word: any) => {
+                  const wt = (word.text || '').trim().toLowerCase();
+                  const keep =
+                    (firstName && wt.includes(firstName)) ||
+                    (lastName && wt.includes(lastName));
+                  if (!keep && wt.length >= 2) {
+                    const { x0, y0, x1, y1 } = word.bbox;
+                    applyTrueBlur(x0, y0, x1 - x0, y1 - y0);
+                  }
+                });
               }
             });
           }
-        } catch {
-          // Fallback to geometry shield
-        }
+        } catch {}
 
-        // Portrait / Face Region & MRZ Safety Shield
-        if (docType === 'Passport') {
-          redactBox(w * 0.05, h * 0.24, w * 0.27, h * 0.44, 'PORTRAIT MASKED');
-          redactBox(w * 0.04, h * 0.77, w * 0.92, h * 0.19, 'MRZ CODE MASKED');
-        } else {
-          redactBox(w * 0.67, h * 0.18, w * 0.27, h * 0.50, 'PORTRAIT MASKED');
-          redactBox(w * 0.05, h * 0.18, w * 0.25, h * 0.46, 'PHOTO MASKED');
-          redactBox(w * 0.15, h * 0.79, w * 0.72, h * 0.16, 'ID NUMBER MASKED');
-        }
-
-        ctx.fillStyle = 'rgba(107, 29, 47, 0.95)';
-        ctx.fillRect(0, 0, w, 24);
+        ctx.fillStyle = 'rgba(107, 29, 47, 0.88)';
+        ctx.fillRect(0, h - 22, w, 22);
         ctx.fillStyle = '#FAF7F2';
         ctx.font = 'bold 10px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('AI VISION & OCR SHIELD: ' + detectedCount + ' SENSITIVE FIELDS REDACTED', w / 2, 16);
+        ctx.fillText('AI VISION & OCR BLUR ACTIVE (' + detectedCount + ' AREAS PROTECTED)', w / 2, h - 7);
 
-        resolve({ dataUrl: canvas.toDataURL('image/jpeg', 0.62), detectedCount });
+        resolve({ dataUrl: canvas.toDataURL('image/jpeg', 0.68), detectedCount });
       };
       img.src = e.target?.result as string;
     };
     reader.readAsDataURL(file);
   });
 }
+
 // ============================================================================
 // 5. MAIN APPLICATION COMPONENT & CLOUD SYNC
 // ============================================================================
