@@ -1,0 +1,66 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+  }
+  html[dir='rtl'] body {
+    font-family: 'IBM Plex Sans Arabic', sans-serif;
+  }
+  html[dir='ltr'] body {
+    font-family: 'Plus Jakarta Sans', sans-serif;
+  }
+  body {
+    @apply bg-cream text-wine;
+  }
+}
+
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-burgundy px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-burgundy-dark active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none;
+  }
+  .btn-outline {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border border-sand bg-card px-4 py-2.5 text-sm font-semibold text-burgundy transition hover:border-burgundy/40 hover:bg-burgundy-wash/40 active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none;
+  }
+  .card-base {
+    @apply rounded-2xl border border-sand bg-card shadow-card;
+  }
+  .input-base {
+    @apply w-full rounded-xl border border-sand bg-white px-3.5 py-2.5 text-sm text-wine placeholder:text-wine/40 outline-none transition focus:border-burgundy focus:ring-2 focus:ring-burgundy/15;
+  }
+  .label-base {
+    @apply mb-1.5 block text-xs font-semibold uppercase tracking-wide text-wine/60;
+  }
+}
+
+/* Subtle entrance animation for cards and panels */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.animate-rise {
+  animation: rise 0.35s ease-out both;
+}
+
+@keyframes pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(107, 29, 47, 0.35);
+  }
+  70% {
+    box-shadow: 0 0 0 12px rgba(107, 29, 47, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(107, 29, 47, 0);
+  }
+}
+.animate-pulse-ring {
+  animation: pulse-ring 1.6s ease-out infinite;
+}
