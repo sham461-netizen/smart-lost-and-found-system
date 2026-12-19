@@ -97,7 +97,7 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
 // 3. REAL AI VISION (FACE DETECTOR) + ARABIC/ENGLISH OCR AUTO-FILL & BLUR
 // ============================================================================
 
-        async function processDocumentWithAI(
+    async function processDocumentWithAI(
   file: File,
   holderName: string
 ): Promise<{
@@ -113,7 +113,7 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
       const img = new Image();
       img.onload = async () => {
         const canvas = document.createElement('canvas');
-        const maxW = 750;
+        const maxW = 550;
         const scale = Math.min(1, maxW / img.width);
         canvas.width = Math.round(img.width * scale);
         canvas.height = Math.round(img.height * scale);
@@ -127,22 +127,22 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
         let extractedLast4 = '';
         let extractedType = '';
 
-        const applyTrueBlur = (x: number, y: number, bw: number, bh: number) => {
-          const rx = Math.max(0, x - 2);
-          const ry = Math.max(0, y - 2);
-          const rw = Math.min(w - rx, bw + 4);
-          const rh = Math.min(h - ry, bh + 4);
-          if (rw <= 2 || rh <= 2 || rw > w * 0.96 || rh > h * 0.45) return;
+        const applyHeavyBlur = (x: number, y: number, bw: number, bh: number) => {
+          const rx = Math.max(0, x - 3);
+          const ry = Math.max(0, y - 3);
+          const rw = Math.min(w - rx, bw + 6);
+          const rh = Math.min(h - ry, bh + 6);
+          if (rw <= 2 || rh <= 2) return;
 
           ctx.save();
           ctx.beginPath();
-          ctx.roundRect(rx, ry, rw, rh, 4);
+          ctx.roundRect(rx, ry, rw, rh, 5);
           ctx.clip();
-          ctx.filter = 'blur(14px)';
+          ctx.filter = 'blur(18px)';
           ctx.drawImage(canvas, rx, ry, rw, rh, rx, ry, rw, rh);
           ctx.drawImage(canvas, rx, ry, rw, rh, rx, ry, rw, rh);
           ctx.filter = 'none';
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+          ctx.fillStyle = 'rgba(245, 240, 232, 0.35)';
           ctx.fillRect(rx, ry, rw, rh);
           ctx.restore();
           detectedCount++;
@@ -178,9 +178,9 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
 
             const lines = result?.data?.lines || [];
             for (const line of lines) {
-              const t = (line.text || '').trim();
+              const t = (line.text || '').replace(/^(الاسم|Name|Mr\.|Mrs\.|السيد)\s*[:\/]?\s*/i, '').trim();
               if (!/[\d٠-٩<]/.test(t) && t.split(/\s+/).length >= 2 && t.length <= 32) {
-                if (!/(جمهورية|بطاقة|جواز|جامعة|كلية|تاريخ|الجنسية|Republic|Passport|Ministry|Card)/i.test(t)) {
+                if (!/(جمهورية|بطاقة|جواز|جامعة|كلية|تاريخ|الجنسية|الوظيفة|محكمة|وزارة|Republic|Passport|Ministry|Occupation|Justice|Card)/i.test(t)) {
                   extractedName = t;
                   break;
                 }
@@ -194,48 +194,35 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
             words.forEach((word: any) => {
               const wt = (word.text || '').trim();
               const lower = wt.toLowerCase();
-              const isKeepName = (first && lower.includes(first)) || (last && lower.includes(last));
-              const isSensitive =
-                /[\d٠-٩]{2,}/.test(wt) ||
-                wt.includes('<<') ||
-                /(الأم|الام|الرقم|mother|birth)/i.test(wt);
+              const isFirstOrLast =
+                (first && first.length >= 2 && lower.includes(first)) ||
+                (last && last.length >= 2 && lower.includes(last));
 
-              if (!isKeepName && isSensitive) {
+              if (!isFirstOrLast && wt.length >= 2) {
                 const { x0, y0, x1, y1 } = word.bbox;
-                applyTrueBlur(x0, y0, x1 - x0, y1 - y0);
+                applyHeavyBlur(x0, y0, x1 - x0, y1 - y0);
               }
             });
           }
         } catch {}
 
-        let faceFound = false;
-        try {
-          if ('FaceDetector' in window) {
-            const detector = new (window as any).FaceDetector({ fastMode: true });
-            const faces = await detector.detect(canvas);
-            if (faces && faces.length > 0) {
-              faces.forEach((f: any) => {
-                const b = f.boundingBox;
-                applyTrueBlur(b.x - b.width * 0.12, b.y - b.height * 0.18, b.width * 1.25, b.height * 1.4);
-              });
-              faceFound = true;
-            }
-          }
-        } catch {}
-
-        if (!faceFound) {
-          applyTrueBlur(w * 0.04, h * 0.14, w * 0.25, h * 0.46);
+        if (extractedType === 'Passport') {
+          applyHeavyBlur(w * 0.03, h * 0.10, w * 0.28, h * 0.56);
+          applyHeavyBlur(w * 0.03, h * 0.78, w * 0.94, h * 0.18);
+        } else {
+          applyHeavyBlur(w * 0.03, h * 0.12, w * 0.27, h * 0.54);
+          applyHeavyBlur(w * 0.68, h * 0.12, w * 0.28, h * 0.54);
         }
 
-        ctx.fillStyle = 'rgba(107, 29, 47, 0.88)';
+        ctx.fillStyle = 'rgba(107, 29, 47, 0.90)';
         ctx.fillRect(0, h - 20, w, 20);
         ctx.fillStyle = '#FAF7F2';
         ctx.font = 'bold 10px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('AI OCR AUTO-FILL & SELECTIVE BLUR (' + detectedCount + ' SENSITIVE ITEMS)', w / 2, h - 6);
+        ctx.fillText('AI PRIVACY SHIELD: ONLY FIRST & LAST NAME VISIBLE (' + detectedCount + ' PROTECTED)', w / 2, h - 6);
 
         resolve({
-          dataUrl: canvas.toDataURL('image/jpeg', 0.72),
+          dataUrl: canvas.toDataURL('image/jpeg', 0.70),
           detectedCount,
           extractedName,
           extractedLast4,
@@ -247,6 +234,7 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
     reader.readAsDataURL(file);
   });
 }
+
 
 
 // ============================================================================
