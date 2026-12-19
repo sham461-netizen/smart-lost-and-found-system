@@ -328,18 +328,20 @@ export function App() {
   }, [selectedDoc]);
 
   // Compute Smart Matches across active reports
-  const smartMatches = useMemo(() => {
+     const smartMatches = useMemo(() => {
+    if (!user) return [];
     const pairs: { lost: DocRecord; found: DocRecord; score: number }[] = [];
     const lostList = docs.filter((d) => d.status === 'lost' && d.report_status !== 'resolved');
     const foundList = docs.filter((d) => d.status === 'found' && d.report_status !== 'resolved');
     lostList.forEach((l) => {
       foundList.forEach((f) => {
+        const isOwner = l.reporter_email === user.email || f.reporter_email === user.email;
         const score = computeMatchScore(l, f);
-        if (score >= 60) pairs.push({ lost: l, found: f, score });
+        if (isOwner && score >= 85) pairs.push({ lost: l, found: f, score });
       });
     });
     return pairs;
-  }, [docs]);
+  }, [docs, user]);
 
   // Multi-criteria search & filter
   const filteredDocs = useMemo(() => {
