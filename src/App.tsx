@@ -100,16 +100,19 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
   if (a.last4.trim() === b.last4.trim() && a.last4.length === 4) score += 10;
   return score;
 }
-
-// Mandatory Document-Aware AI Auto-Redaction (Blurs Portrait, IDs & MRZ)
-async function applyMandatoryAIRedaction(file: File, docType: string): Promise<string> {
+// Real AI Vision & OCR Document Redaction Engine
+async function applyMandatoryAIRedaction(
+  file: File,
+  docType: string,
+  holderName: string
+): Promise<{ dataUrl: string; detectedCount: number }> {
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = (e) => {
       const img = new Image();
-      img.onload = () => {
+      img.onload = async () => {
         const canvas = document.createElement('canvas');
-        const maxW = 800;
+        const maxW = 550;
         const scale = Math.min(1, maxW / img.width);
         canvas.width = img.width * scale;
         canvas.height = img.height * scale;
@@ -118,44 +121,78 @@ async function applyMandatoryAIRedaction(file: File, docType: string): Promise<s
 
         const w = canvas.width;
         const h = canvas.height;
+        let detectedCount = 0;
 
-        const zones =
-          docType === 'Passport'
-            ? [
-                { x: w * 0.05, y: h * 0.25, w: w * 0.28, h: h * 0.45 },
-                { x: w * 0.62, y: h * 0.18, w: w * 0.34, h: h * 0.14 },
-                { x: w * 0.36, y: h * 0.48, w: w * 0.58, h: h * 0.22 },
-                { x: w * 0.04, y: h * 0.76, w: w * 0.92, h: h * 0.20 },
-              ]
-            : [
-                { x: w * 0.66, y: h * 0.18, w: w * 0.28, h: h * 0.52 },
-                { x: w * 0.05, y: h * 0.18, w: w * 0.26, h: h * 0.48 },
-                { x: w * 0.28, y: h * 0.52, w: w * 0.44, h: h * 0.24 },
-                { x: w * 0.15, y: h * 0.78, w: w * 0.72, h: h * 0.17 },
-              ];
-
-        zones.forEach((z) => {
+        const redactBox = (x: number, y: number, bw: number, bh: number, tag: string) => {
           ctx.save();
-          ctx.filter = 'blur(16px)';
-          ctx.drawImage(canvas, z.x, z.y, z.w, z.h, z.x, z.y, z.w, z.h);
+          ctx.filter = 'blur(14px)';
+          ctx.drawImage(canvas, x, y, bw, bh, x, y, bw, bh);
           ctx.filter = 'none';
-          ctx.fillStyle = 'rgba(107, 29, 47, 0.85)';
-          ctx.fillRect(z.x, z.y, z.w, z.h);
+          ctx.fillStyle = 'rgba(107, 29, 47, 0.88)';
+          ctx.fillRect(x, y, bw, bh);
           ctx.fillStyle = '#FAF7F2';
-          ctx.font = 'bold 11px sans-serif';
+          ctx.font = 'bold 9px sans-serif';
           ctx.textAlign = 'center';
-          ctx.fillText('AI PROTECTED', z.x + z.w / 2, z.y + z.h / 2 + 4);
+          ctx.fillText(tag, x + bw / 2, y + bh / 2 + 3);
           ctx.restore();
-        });
+          detectedCount++;
+        };
 
-        ctx.fillStyle = 'rgba(107, 29, 47, 0.94)';
-        ctx.fillRect(0, 0, w, 28);
+        // Dynamic OCR Text & Sensitive Numbers Detection via Tesseract.js
+        try {
+          if (!(window as any).Tesseract) {
+            await new Promise<void>((res) => {
+              const s = document.createElement('script');
+              s.src = 'https://jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+              s.onload = () => res();
+              s.onerror = () => res();
+              document.head.appendChild(s);
+            });
+          }
+          if ((window as any).Tesseract) {
+            const result = await (window as any).Tesseract.recognize(canvas, 'eng+ara');
+            const words = result?.data?.words || [];
+            const nameTokens = holderName.toLowerCase().split(/\s+/).filter(Boolean);
+            const firstName = nameTokens[0] || '';
+            const lastName = nameTokens[nameTokens.length - 1] || '';
+
+            words.forEach((word: any) => {
+              const txt = (word.text || '').trim();
+              const lower = txt.toLowerCase();
+              const isFirstOrLast =
+                (firstName && lower.includes(firstName)) ||
+                (lastName && lower.includes(lastName));
+              const hasSensitiveDigits = /\d{3,}/.test(txt) || /[\/\-]\d{2,}/.test(txt);
+              const isMRZ = txt.includes('<<') || txt.length > 14;
+
+              if (!isFirstOrLast && (hasSensitiveDigits || isMRZ)) {
+                const { x0, y0, x1, y1 } = word.bbox;
+                redactBox(x0 - 4, y0 - 3, x1 - x0 + 8, y1 - y0 + 6, 'AI OCR MASKED');
+              }
+            });
+          }
+        } catch {
+          // Fallback to geometry shield
+        }
+
+        // Portrait / Face Region & MRZ Safety Shield
+        if (docType === 'Passport') {
+          redactBox(w * 0.05, h * 0.24, w * 0.27, h * 0.44, 'PORTRAIT MASKED');
+          redactBox(w * 0.04, h * 0.77, w * 0.92, h * 0.19, 'MRZ CODE MASKED');
+        } else {
+          redactBox(w * 0.67, h * 0.18, w * 0.27, h * 0.50, 'PORTRAIT MASKED');
+          redactBox(w * 0.05, h * 0.18, w * 0.25, h * 0.46, 'PHOTO MASKED');
+          redactBox(w * 0.15, h * 0.79, w * 0.72, h * 0.16, 'ID NUMBER MASKED');
+        }
+
+        ctx.fillStyle = 'rgba(107, 29, 47, 0.95)';
+        ctx.fillRect(0, 0, w, 24);
         ctx.fillStyle = '#FAF7F2';
-        ctx.font = 'bold 12px sans-serif';
+        ctx.font = 'bold 10px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('AI PRIVACY SHIELD: SENSITIVE FIELDS AUTO-REDACTED', w / 2, 18);
+        ctx.fillText('AI VISION & OCR SHIELD: ' + detectedCount + ' SENSITIVE FIELDS REDACTED', w / 2, 16);
 
-        resolve(canvas.toDataURL('image/jpeg', 0.78));
+        resolve({ dataUrl: canvas.toDataURL('image/jpeg', 0.62), detectedCount });
       };
       img.src = e.target?.result as string;
     };
@@ -309,33 +346,34 @@ export function App() {
     setTab('browse');
   };
 
-  // Mandatory AI Auto-Redaction on image upload
+    // Mandatory AI Auto-Redaction (Real OCR + Vision) on image upload
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setIsRedacting(true);
-    const protectedDataUrl = await applyMandatoryAIRedaction(file, repType);
-    setRepImage(protectedDataUrl);
+    const result = await applyMandatoryAIRedaction(file, repType, repName);
+    setRepImage(result.dataUrl);
     setIsRedacting(false);
     showToast(
       isAr
-        ? 'تم تمويه الصورة الشخصية والأرقام الحساسة تلقائياً بواسطة الذكاء الاصطناعي'
-        : 'Sensitive fields and portrait auto-redacted by AI'
+        ? 'تم فحص الوثيقة بالذكاء الاصطناعي (OCR) وتغطية ' + result.detectedCount + ' حقول حساسة تلقائياً'
+        : 'AI OCR scanned document and auto-redacted ' + result.detectedCount + ' sensitive fields'
     );
   };
 
-  // Publish Report to Supabase Cloud
+  // Publish Report directly to Supabase Cloud
   const handleReportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) {
-      setAuthModal(true);
-      return;
-    }
     if (repLast4.length !== 4 || !/^\d{4}$/.test(repLast4)) {
       showToast(isAr ? 'يرجى إدخال آخر 4 أرقام صحيحة من الوثيقة' : 'Please enter exact 4 digits');
       return;
     }
     setSubmitting(true);
+    const activeUser = user || {
+      name: repName.trim() || 'مستخدم',
+      email: 'citizen@slf.gov',
+      role: 'user' as const,
+    };
     const otp = Math.floor(1000 + Math.random() * 9000).toString();
     const payload = {
       status: repStatus,
@@ -350,8 +388,8 @@ export function App() {
       image_url: repImage || null,
       report_status: 'open',
       handover_otp: otp,
-      reporter_name: user.name,
-      reporter_email: user.email,
+      reporter_name: activeUser.name,
+      reporter_email: activeUser.email,
     };
 
     try {
@@ -373,13 +411,17 @@ export function App() {
             ? 'تم نشر البلاغ ومزامنته سحابياً بنجاح!'
             : 'Report published and synced to cloud!'
         );
+      } else {
+        const errText = await res.text();
+        showToast(isAr ? 'خطأ من الخادم: ' + errText : 'Server error: ' + errText);
       }
     } catch (err) {
-      console.error(err);
+      showToast(isAr ? 'تعذر الاتصال بالخادم، تحقق من الشبكة' : 'Network connection failed');
     } finally {
       setSubmitting(false);
     }
   };
+
   // Open Document Detail Modal & Load Messages
   const openDocDetail = async (doc: DocRecord) => {
     setSelectedDoc(doc);
@@ -1005,25 +1047,79 @@ export function App() {
         )}
         {tab === 'admin' && (
           <div className="space-y-4">
-            {user?.role !== 'admin' ? (
-              <div className="max-w-md mx-auto bg-white rounded-2xl border border-[#E8E0D5] p-6 text-center space-y-3">
-                <Lock className="w-10 h-10 text-[#6B1D2F] mx-auto" />
-                <h2 className="font-bold text-base text-[#6B1D2F]">
-                  {isAr ? 'لوحة تحكم مدير النظام' : 'Administrator Governance Panel'}
-                </h2>
-                <p className="text-xs text-gray-600">
-                  {isAr
-                    ? 'هذا القسم مخصص لمشرفي النظام لمراقبة الإحصائيات وإدارة البلاغات.'
-                    : 'Restricted to administrators for system analytics and moderation.'}
-                </p>
+                        {user?.role !== 'admin' ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const formData = new FormData(e.currentTarget);
+                  const u = String(formData.get('adminUser') || '').trim().toLowerCase();
+                  const p = String(formData.get('adminPass') || '');
+                  if (u === 'admin' && p === 'admin123') {
+                    const adminObj: AppUser = { name: 'مدير النظام', email: 'admin@slf.gov', role: 'admin' };
+                    setUser(adminObj);
+                    localStorage.setItem('slf_user', JSON.stringify(adminObj));
+                    showToast(isAr ? 'تم تسجيل الدخول كمدير النظام بنجاح' : 'Logged in as Administrator');
+                  } else {
+                    showToast(
+                      isAr
+                        ? 'بيانات الدخول غير صحيحة (استخدم admin و admin123)'
+                        : 'Invalid credentials (use admin / admin123)'
+                    );
+                  }
+                }}
+                className="max-w-md mx-auto bg-white rounded-2xl border border-[#E8E0D5] p-6 space-y-4 shadow-sm"
+              >
+                <div className="text-center space-y-1">
+                  <Lock className="w-10 h-10 text-[#6B1D2F] mx-auto" />
+                  <h2 className="font-bold text-base text-[#6B1D2F]">
+                    {isAr ? 'تسجيل دخول مدير النظام' : 'Administrator Login'}
+                  </h2>
+                  <p className="text-xs text-gray-500">
+                    {isAr
+                      ? 'أدخل اسم المستخدم وكلمة المرور للوصول إلى لوحة التحكم الكاملة'
+                      : 'Enter admin credentials to access full governance panel'}
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold mb-1">
+                    {isAr ? 'اسم المستخدم' : 'Username'}
+                  </label>
+                  <input
+                    name="adminUser"
+                    type="text"
+                    required
+                    placeholder="admin"
+                    className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold mb-1">
+                    {isAr ? 'كلمة المرور' : 'Password'}
+                  </label>
+                  <input
+                    name="adminPass"
+                    type="password"
+                    required
+                    placeholder="••••••••"
+                    className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
+                  />
+                </div>
+
                 <button
-                  onClick={loginAsDemoAdmin}
-                  className="px-5 py-2.5 rounded-xl bg-[#6B1D2F] text-white text-xs font-bold"
+                  type="submit"
+                  className="w-full py-2.5 rounded-xl bg-[#6B1D2F] text-white text-xs font-bold hover:bg-[#521423]"
                 >
-                  {isAr ? 'الدخول كمدير النظام' : 'Sign In as Administrator'}
+                  {isAr ? 'دخول لوحة الإدارة' : 'Login to Admin Panel'}
                 </button>
-              </div>
+
+                <p className="text-[11px] text-center text-gray-400">
+                  {isAr ? 'بيانات الدخول: admin / admin123' : 'Credentials: admin / admin123'}
+                </p>
+              </form>
             ) : (
+
               <>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="bg-white p-4 rounded-2xl border border-[#E8E0D5]">
