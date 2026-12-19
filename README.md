@@ -17,8 +17,8 @@ Data is stored in **Supabase** (REST API). Deployed on **Vercel**.
   portrait and MRZ zones. The image is stamped "AI PRIVACY SHIELD". If OCR is unavailable,
   the user is warned that only the main zones were blurred.
 - **Smart matching** (0–100) between lost and found reports:
-  document type 40, holder name 30, city 20, last 4 digits 10. Pairs scoring 60 or more
-  are shown as match alerts.
+  document type 40, holder name 30, city 20, last 4 digits 10. Pairs scoring 85 or more
+  are shown as match alerts, and only to the signed-in user who owns one of the two reports.
 - **Claim flow**: the claimant answers the security question (normalized exact match) to
   unlock the in-platform chat, then the reporter's 4-digit OTP confirms the physical
   handover and marks the case as resolved.
