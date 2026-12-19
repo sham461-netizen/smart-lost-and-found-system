@@ -105,6 +105,7 @@ async function processDocumentWithAI(
   extractedName: string;
   extractedLast4: string;
   extractedType: string;
+  ocrDone: boolean;
 }> {
   return new Promise((resolve) => {
     const reader = new FileReader();
@@ -125,6 +126,7 @@ async function processDocumentWithAI(
         let extractedName = '';
         let extractedLast4 = '';
         let extractedType = '';
+        let ocrDone = false;
 
         const applyHeavyBlur = (x: number, y: number, bw: number, bh: number) => {
           const rx = Math.max(0, x - 3);
@@ -159,6 +161,7 @@ async function processDocumentWithAI(
           }
           if ((window as any).Tesseract) {
             const result = await (window as any).Tesseract.recognize(canvas, 'eng+ara');
+            ocrDone = true;
             const fullText: string = result?.data?.text || '';
             const words = result?.data?.words || [];
 
@@ -220,6 +223,7 @@ async function processDocumentWithAI(
           extractedName,
           extractedLast4,
           extractedType,
+          ocrDone,
         });
       };
       img.src = e.target?.result as string;
@@ -376,7 +380,7 @@ export function App() {
     const newUser: AppUser = {
       name: finalName,
       email: authEmail.trim().toLowerCase(),
-      role: authEmail.toLowerCase().includes('admin') ? 'admin' : 'user',
+      role: 'user',
     };
     setUser(newUser);
     localStorage.setItem('slf_user', JSON.stringify(newUser));
@@ -407,6 +411,14 @@ export function App() {
     if (result.extractedType) setRepType(result.extractedType);
     setIsRedacting(false);
 
+    if (!result.ocrDone) {
+      showToast(
+        isAr
+          ? 'تعذر قراءة النص تلقائياً، تم تمويه المناطق الأساسية فقط. تأكد من الصورة قبل النشر'
+          : 'Text scan unavailable; only main zones were blurred. Check the image before publishing'
+      );
+      return;
+    }
     showToast(
       isAr
         ? 'تم فحص الوثيقة بالذكاء الاصطناعي (OCR) وتغطية ' + result.detectedCount + ' مناطق حساسة ضبابياً'
@@ -509,9 +521,21 @@ export function App() {
   // Verify Ownership via Security Question Gate
   const verifySecurityAnswer = () => {
     if (!selectedDoc) return;
-    const expected = selectedDoc.security_answer.trim().toLowerCase();
-    const given = answerInput.trim().toLowerCase();
-    if (given === expected || given.includes(expected) || expected.includes(given)) {
+    const clean = (v: string) =>
+      v
+        .trim()
+        .toLowerCase()
+        .replace(/[أإآ]/g, 'ا')
+        .replace(/ة/g, 'ه')
+        .replace(/ى/g, 'ي')
+        .replace(/\s+/g, ' ');
+    const expected = clean(selectedDoc.security_answer || '');
+    const given = clean(answerInput);
+    if (!given || !expected) {
+      showToast(isAr ? 'يرجى كتابة الإجابة أولاً' : 'Please type your answer first');
+      return;
+    }
+    if (given === expected) {
       setUnlockedIds((prev) => [...prev, selectedDoc.id]);
       showToast(isAr ? 'إجابة صحيحة! تم فتح المحادثة الآمنة' : 'Verified! Secure chat unlocked');
     } else {
@@ -1181,8 +1205,8 @@ export function App() {
                   } else {
                     showToast(
                       isAr
-                        ? 'بيانات الدخول غير صحيحة (استخدم admin و admin123)'
-                        : 'Invalid credentials (use admin / admin123)'
+                        ? 'بيانات الدخول غير صحيحة'
+                        : 'Invalid credentials'
                     );
                   }
                 }}
@@ -1233,9 +1257,6 @@ export function App() {
                   {isAr ? 'دخول لوحة الإدارة' : 'Login to Admin Panel'}
                 </button>
 
-                <p className="text-[11px] text-center text-gray-400">
-                  {isAr ? 'بيانات الدخول: admin / admin123' : 'Credentials: admin / admin123'}
-                </p>
               </form>
             ) : (
               <>
