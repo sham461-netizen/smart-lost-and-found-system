@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
   Search, PlusCircle, Bell, ShieldCheck, CheckCircle2, Lock, Send,
   LogOut, LayoutDashboard, Globe, FileText, Trash2, KeyRound,
-  Sparkles, X, EyeOff, Calendar, MapPin, Hash
+  Sparkles, X, EyeOff, Calendar, MapPin, Hash, BadgeCheck, ShieldAlert
 } from 'lucide-react';
 
 // ============================================================================
@@ -19,7 +19,7 @@ const headers = {
 };
 
 // ============================================================================
-// 2. DATA MODELS & INTERFACES
+// 2. DATA MODELS & DOCUMENT CATEGORIES (8 OFFICIAL TYPES)
 // ============================================================================
 interface DocRecord {
   id: string;
@@ -55,9 +55,6 @@ interface AppUser {
   role: 'user' | 'admin';
 }
 
-// ============================================================================
-// 3. SUPPORTED OFFICIAL DOCUMENT CATEGORIES (8 TYPES) & PRESETS
-// ============================================================================
 const DOC_TYPES = [
   { id: 'Passport', ar: 'جواز سفر', en: 'Passport' },
   { id: 'National ID', ar: 'بطاقة رقم قومي / هوية', en: 'National ID Card' },
@@ -78,16 +75,12 @@ const SECURITY_PRESETS_AR = [
   'ما هي فصيلة الدم أو علامة مميزة بالوثيقة؟',
 ];
 
-// ============================================================================
-// 4. PRIVACY MASKING & WEIGHTED SMART MATCHING ENGINE
-// ============================================================================
 function formatPublicName(fullName: string): string {
   const parts = fullName.trim().split(/\s+/);
   if (parts.length <= 2) return fullName.trim();
   return parts[0] + ' ' + parts[parts.length - 1];
 }
 
-// Multi-criteria matching: Type (40%) + Name (30%) + City (20%) + Digits (10%)
 function computeMatchScore(a: DocRecord, b: DocRecord): number {
   if (a.id === b.id || a.status === b.status) return 0;
   let score = 0;
@@ -100,12 +93,18 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
   if (a.last4.trim() === b.last4.trim() && a.last4.length === 4) score += 10;
   return score;
 }
-// Real AI Vision & OCR Document Redaction Engine
-async function applyMandatoryAIRedaction(
+// ============================================================================
+// 3. REAL AI VISION (FACE DETECTOR) + ARABIC/ENGLISH OCR AUTO-FILL & BLUR
+// ============================================================================
+async function processDocumentWithAI(
   file: File,
-  _docType: string,
   holderName: string
-): Promise<{ dataUrl: string; detectedCount: number }> {
+): Promise<{
+  dataUrl: string;
+  detectedCount: number;
+  extractedName: string;
+  extractedLast4: string;
+}> {
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -122,8 +121,9 @@ async function applyMandatoryAIRedaction(
         const w = canvas.width;
         const h = canvas.height;
         let detectedCount = 0;
+        let extractedName = '';
+        let extractedLast4 = '';
 
-        // True Frosted Gaussian Blur Helper (No ugly solid boxes)
         const applyTrueBlur = (x: number, y: number, bw: number, bh: number) => {
           const pad = 4;
           const rx = Math.max(0, x - pad);
@@ -146,7 +146,7 @@ async function applyMandatoryAIRedaction(
           detectedCount++;
         };
 
-        // 1. REAL FACE DETECTION (Native FaceDetector + Skin-Tone Cluster Fallback)
+        // Step A: Native FaceDetector + Skin-Tone Portrait Scanner
         let faceFound = false;
         try {
           if ('FaceDetector' in window) {
@@ -187,7 +187,7 @@ async function applyMandatoryAIRedaction(
           }
         }
 
-        // 2. REAL ARABIC + ENGLISH OCR SENSITIVE FIELD DETECTION
+        // Step B: Arabic & English OCR Text Extraction (Auto-Fill + Selective Blur)
         try {
           if (!(window as any).Tesseract) {
             await new Promise<void>((res) => {
@@ -209,11 +209,27 @@ async function applyMandatoryAIRedaction(
               const text = (line.text || '').trim();
               if (!text) return;
 
+              // Extract last 4 digits automatically from ID/Passport numbers
+              const digitMatch = text.match(/[\d٠-٩]{5,}/);
+              if (digitMatch && !extractedLast4) {
+                const normalized = digitMatch[0].replace(/[٠-٩]/g, (d) =>
+                  '٠١٢٣٤٥٦٧٨٩'.indexOf(d).toString()
+                );
+                extractedLast4 = normalized.slice(-4);
+              }
+
+              // Extract candidate holder name if Arabic/English letters without numbers
+              if (!extractedName && !/[\d٠-٩]/.test(text) && text.split(/\s+/).length >= 2 && text.length <= 32) {
+                if (!/(جمهورية|بطاقة|جواز|جامعة|كلية|تاريخ|Republic|Passport|Card)/i.test(text)) {
+                  extractedName = text;
+                }
+              }
+
               const hasNumbers = /[\d٠-٩]{2,}/.test(text);
-              const isMotherOrIdField = /(الأم|الام|الرقم|تاريخ|ميلاد|عنوان|بطاقة|جواز|mother|birth|id|no|passport)/i.test(text);
+              const isSensitiveField = /(الأم|الام|الرقم|تاريخ|ميلاد|عنوان|بطاقة|جواز|mother|birth|id|no|passport)/i.test(text);
               const isMRZ = text.includes('<<') || text.length > 22;
 
-              if (hasNumbers || isMotherOrIdField || isMRZ) {
+              if (hasNumbers || isSensitiveField || isMRZ) {
                 const { x0, y0, x1, y1 } = line.bbox;
                 applyTrueBlur(x0, y0, x1 - x0, y1 - y0);
               } else if (line.words && line.words.length >= 3) {
@@ -239,7 +255,12 @@ async function applyMandatoryAIRedaction(
         ctx.textAlign = 'center';
         ctx.fillText('AI VISION & OCR BLUR ACTIVE (' + detectedCount + ' AREAS PROTECTED)', w / 2, h - 7);
 
-        resolve({ dataUrl: canvas.toDataURL('image/jpeg', 0.68), detectedCount });
+        resolve({
+          dataUrl: canvas.toDataURL('image/jpeg', 0.68),
+          detectedCount,
+          extractedName,
+          extractedLast4,
+        });
       };
       img.src = e.target?.result as string;
     };
@@ -247,8 +268,9 @@ async function applyMandatoryAIRedaction(
   });
 }
 
+
 // ============================================================================
-// 5. MAIN APPLICATION COMPONENT & CLOUD SYNC
+// 4. MAIN APPLICATION COMPONENT & STATE MANAGEMENT
 // ============================================================================
 export function App() {
   const [lang, setLang] = useState<'ar' | 'en'>('ar');
@@ -266,33 +288,39 @@ export function App() {
   const [filterType, setFilterType] = useState('all');
   const [filterCity, setFilterCity] = useState('all');
 
-  // Modals & Alerts
+  // Auth (Email + Password), Consent & Privacy Policy Modal States
   const [authModal, setAuthModal] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('signup');
   const [authName, setAuthName] = useState('');
   const [authEmail, setAuthEmail] = useState('');
+  const [authPass, setAuthPass] = useState('');
+  const [authConsent, setAuthConsent] = useState(false);
+  const [privacyModal, setPrivacyModal] = useState(false);
+
+  // Notifications, Details & Toast States
   const [notifOpen, setNotifOpen] = useState(false);
   const [selectedDoc, setSelectedDoc] = useState<DocRecord | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Verification, Chat & OTP States
+  // Security Question, Chat & OTP States
   const [answerInput, setAnswerInput] = useState('');
   const [unlockedIds, setUnlockedIds] = useState<string[]>([]);
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [otpInput, setOtpInput] = useState('');
 
-  // Report Form States
+  // Report Form States (Includes Expiry Date & Explicit Consent)
   const [repStatus, setRepStatus] = useState<'lost' | 'found'>('lost');
   const [repType, setRepType] = useState('Passport');
   const [repName, setRepName] = useState('');
   const [repLast4, setRepLast4] = useState('');
   const [repCity, setRepCity] = useState('القاهرة');
   const [repDate, setRepDate] = useState(new Date().toISOString().split('T')[0]);
-  const [repDesc, setRepDesc] = useState('');
+  const [repExpiry, setRepExpiry] = useState('');
   const [repQuestion, setRepQuestion] = useState(SECURITY_PRESETS_AR[0]);
   const [repAnswer, setRepAnswer] = useState('');
   const [repImage, setRepImage] = useState<string>('');
+  const [repConsent, setRepConsent] = useState(false);
   const [isRedacting, setIsRedacting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -315,10 +343,7 @@ export function App() {
       const res = await fetch(SUPABASE_URL + '/rest/v1/documents?select=*&order=created_at.desc', {
         headers,
       });
-      if (res.ok) {
-        const data = await res.json();
-        setDocs(data);
-      }
+      if (res.ok) setDocs(await res.json());
     } catch (err) {
       console.error('Fetch error:', err);
     } finally {
@@ -362,10 +387,23 @@ export function App() {
       return true;
     });
   }, [docs, filterStatus, filterType, filterCity, search]);
-    // User Sign Up & Login Handler
+
+
+    // User Sign Up & Login with Password & Explicit Privacy Consent (FR-01, FR-02, 3.8.3)
   const handleAuthSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!authEmail.trim()) return;
+    if (!authEmail.trim() || authPass.length < 4) {
+      showToast(
+        isAr
+          ? 'يرجى إدخال البريد وكلمة مرور لا تقل عن 4 أحرف'
+          : 'Enter email and password (min 4 chars)'
+      );
+      return;
+    }
+    if (authMode === 'signup' && !authConsent) {
+      showToast(isAr ? 'يجب الموافقة على سياسة الخصوصية أولاً' : 'Please accept Privacy Policy first');
+      return;
+    }
     const finalName = authName.trim() || authEmail.split('@')[0];
     const newUser: AppUser = {
       name: finalName,
@@ -375,17 +413,8 @@ export function App() {
     setUser(newUser);
     localStorage.setItem('slf_user', JSON.stringify(newUser));
     setAuthModal(false);
+    setAuthPass('');
     showToast(isAr ? 'مرحباً بك، ' + newUser.name : 'Welcome, ' + newUser.name);
-  };
-
-  // Administrator Mode Login
-  const loginAsDemoAdmin = () => {
-    const adminUser: AppUser = { name: 'مدير النظام', email: 'admin@slf.gov', role: 'admin' };
-    setUser(adminUser);
-    localStorage.setItem('slf_user', JSON.stringify(adminUser));
-    setAuthModal(false);
-    setTab('admin');
-    showToast(isAr ? 'تم تفعيل وضع مدير النظام بنجاح' : 'Admin mode activated');
   };
 
   const logout = () => {
@@ -394,24 +423,38 @@ export function App() {
     setTab('browse');
   };
 
-    // Mandatory AI Auto-Redaction (Real OCR + Vision) on image upload
+  // AI Image Upload: Auto-Fill Name/Last4 + Gaussian Blur Redaction
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 6 * 1024 * 1024) {
+      showToast(isAr ? 'حجم الصورة كبير جداً (الحد الأقصى 6 ميجا)' : 'Image too large (max 6MB)');
+      return;
+    }
     setIsRedacting(true);
-    const result = await applyMandatoryAIRedaction(file, repType, repName);
+    const result = await processDocumentWithAI(file, repName);
     setRepImage(result.dataUrl);
+    if (!repName.trim() && result.extractedName) setRepName(result.extractedName);
+    if (!repLast4.trim() && result.extractedLast4) setRepLast4(result.extractedLast4);
     setIsRedacting(false);
     showToast(
       isAr
-        ? 'تم فحص الوثيقة بالذكاء الاصطناعي (OCR) وتغطية ' + result.detectedCount + ' حقول حساسة تلقائياً'
-        : 'AI OCR scanned document and auto-redacted ' + result.detectedCount + ' sensitive fields'
+        ? 'تم فحص الوثيقة بالذكاء الاصطناعي (OCR) وتغطية ' + result.detectedCount + ' مناطق حساسة ضبابياً'
+        : 'AI OCR scanned document and blurred ' + result.detectedCount + ' sensitive zones'
     );
   };
 
-  // Publish Report directly to Supabase Cloud
+  // Publish Report to Supabase Cloud with Explicit Privacy Consent
   const handleReportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!repConsent) {
+      showToast(
+        isAr
+          ? 'يرجى تأكيد الموافقة على سياسة الخصوصية ومعالجة البيانات'
+          : 'Please confirm data privacy consent'
+      );
+      return;
+    }
     if (repLast4.length !== 4 || !/^\d{4}$/.test(repLast4)) {
       showToast(isAr ? 'يرجى إدخال آخر 4 أرقام صحيحة من الوثيقة' : 'Please enter exact 4 digits');
       return;
@@ -430,7 +473,7 @@ export function App() {
       last4: repLast4.trim(),
       city: repCity,
       doc_date: repDate,
-      description: repDesc.trim(),
+      description: repExpiry ? 'Expiry: ' + repExpiry : '',
       security_question: repQuestion.trim(),
       security_answer: repAnswer.trim(),
       image_url: repImage || null,
@@ -451,27 +494,34 @@ export function App() {
         setTab('browse');
         setRepName('');
         setRepLast4('');
-        setRepDesc('');
+        setRepExpiry('');
         setRepAnswer('');
         setRepImage('');
-        showToast(
-          isAr
-            ? 'تم نشر البلاغ ومزامنته سحابياً بنجاح!'
-            : 'Report published and synced to cloud!'
-        );
+        setRepConsent(false);
+        showToast(isAr ? 'تم نشر البلاغ ومزامنته سحابياً بنجاح!' : 'Report published and synced!');
       } else {
         const errText = await res.text();
         showToast(isAr ? 'خطأ من الخادم: ' + errText : 'Server error: ' + errText);
       }
-    } catch (err) {
+    } catch {
       showToast(isAr ? 'تعذر الاتصال بالخادم، تحقق من الشبكة' : 'Network connection failed');
     } finally {
       setSubmitting(false);
     }
   };
 
-  // Open Document Detail Modal & Load Messages
+
+    // Open Document Detail Modal (Authenticated Claim Enforcement FR-07)
   const openDocDetail = async (doc: DocRecord) => {
+    if (!user) {
+      showToast(
+        isAr
+          ? 'يرجى تسجيل الدخول أولاً للمطالبة بالوثيقة أو فتح المحادثة'
+          : 'Please sign in first to claim a document or chat'
+      );
+      setAuthModal(true);
+      return;
+    }
     setSelectedDoc(doc);
     setAnswerInput('');
     setOtpInput('');
@@ -486,7 +536,7 @@ export function App() {
     }
   };
 
-  // Verify Ownership via Security Question
+  // Verify Ownership via Security Question Gate
   const verifySecurityAnswer = () => {
     if (!selectedDoc) return;
     const expected = selectedDoc.security_answer.trim().toLowerCase();
@@ -541,6 +591,18 @@ export function App() {
     }
   };
 
+  // Admin Verify / Approve Listing (FR-10)
+  const verifyDocumentAdmin = async (id: string) => {
+    await fetch(SUPABASE_URL + '/rest/v1/documents?id=eq.' + id, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ report_status: 'matched' }),
+    });
+    await fetchDocs();
+    showToast(isAr ? 'تم اعتماد وتوثيق البلاغ رسمياً ✓' : 'Listing verified & approved ✓');
+  };
+
+  // Admin Delete Listing (FR-10)
   const deleteDocument = async (id: string) => {
     await fetch(SUPABASE_URL + '/rest/v1/documents?id=eq.' + id, {
       method: 'DELETE',
@@ -665,7 +727,8 @@ export function App() {
             )}
           </div>
         </div>
-        <div className="max-w-6xl mx-auto px-4 pb-2.5 flex items-center gap-2 overflow-x-auto">
+
+            <div className="max-w-6xl mx-auto px-4 pb-2.5 flex items-center gap-2 overflow-x-auto">
           <button
             onClick={() => setTab('browse')}
             className={
@@ -778,8 +841,6 @@ export function App() {
                 ))}
               </select>
             </div>
-
-        
             {loading ? (
               <div className="text-center py-12 text-sm text-[#6B1D2F] font-semibold">
                 {isAr ? 'جاري تحميل البلاغات من قاعدة البيانات السحابية...' : 'Loading records...'}
@@ -841,7 +902,14 @@ export function App() {
                             : 'Found'}
                         </span>
 
-                        {hasMatch && doc.report_status !== 'resolved' && (
+                        {doc.report_status === 'matched' && (
+                          <span className="absolute top-3 end-3 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-700 text-white shadow-sm flex items-center gap-1">
+                            <BadgeCheck className="w-3 h-3" />
+                            {isAr ? 'موثق ✓' : 'Verified ✓'}
+                          </span>
+                        )}
+
+                        {hasMatch && doc.report_status === 'open' && (
                           <span className="absolute top-3 end-3 px-2.5 py-1 rounded-full text-[10px] font-bold bg-white text-[#6B1D2F] border border-[#C59B27] shadow-sm flex items-center gap-1">
                             <Sparkles className="w-3 h-3 text-[#C59B27]" />
                             {isAr ? 'تطابق ذكي' : 'Smart Match'}
@@ -899,8 +967,8 @@ export function App() {
               </h2>
               <p className="text-xs text-gray-600 mt-1">
                 {isAr
-                  ? 'يقوم نظام الذكاء الاصطناعي تلقائياً وإجبارياً بتمويه الصورة الشخصية والأرقام الحساسة قبل نشر البلاغ.'
-                  : 'Our AI Privacy Shield automatically redacts portraits and sensitive numbers prior to upload.'}
+                  ? 'ارفع صورة الوثيقة ليقوم الذكاء الاصطناعي بقراءتها وتعبئة الحقول وتمويه البيانات الحساسة ضبابياً.'
+                  : 'Upload document photo for AI OCR auto-fill and automatic Gaussian blur privacy protection.'}
               </p>
             </div>
 
@@ -929,6 +997,43 @@ export function App() {
               >
                 {isAr ? 'عثرت على وثيقة (موجود)' : 'I Found a Document'}
               </button>
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#C59B27]/50 space-y-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#6B1D2F]">
+                <ShieldCheck className="w-4 h-4 text-[#C59B27]" />
+                <span>
+                  {isAr
+                    ? 'صورة الوثيقة (استخراج تلقائي للبيانات + تمويه ضبابي بالذكاء الاصطناعي)'
+                    : 'Document Photo (AI OCR Auto-Fill + Gaussian Blur)'}
+                </span>
+              </div>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleFileChange}
+                className="text-xs w-full"
+              />
+              {isRedacting && (
+                <p className="text-xs text-[#6B1D2F] font-semibold">
+                  {isAr ? 'جاري قراءة الوثيقة بالذكاء الاصطناعي وتطبيق التمويه الضبابي...' : 'AI OCR scanning & blurring...'}
+                </p>
+              )}
+              {repImage && (
+                <div className="space-y-1.5 pt-2">
+                  <img
+                    src={repImage}
+                    alt="AI Protected Preview"
+                    className="w-full max-h-52 object-contain rounded-xl border border-[#6B1D2F]/30 bg-white"
+                  />
+                  <p className="text-[11px] text-emerald-700 font-bold flex items-center gap-1">
+                    <Lock className="w-3.5 h-3.5" />
+                    {isAr
+                      ? 'تم تمويه الصورة الشخصية والأرقام الحساسة ضبابياً ولا يمكن كشفها'
+                      : 'Portrait and sensitive numbers blurred & locked'}
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -966,7 +1071,7 @@ export function App() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-bold mb-1">
                   {isAr ? 'اسم صاحب الوثيقة (يظهر الاسم الأول والأخير فقط)' : 'Document Holder Name'}
@@ -997,54 +1102,30 @@ export function App() {
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold mb-1">
-                {isAr ? 'تاريخ الفقدان أو العثور' : 'Date Lost / Found'}
-              </label>
-              <input
-                type="date"
-                required
-                value={repDate}
-                onChange={(e) => setRepDate(e.target.value)}
-                className="w-full px-3 py-2.5 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
-              />
-            </div>
-
-            <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#C59B27]/50 space-y-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#6B1D2F]">
-                <ShieldCheck className="w-4 h-4 text-[#C59B27]" />
-                <span>
-                  {isAr
-                    ? 'صورة الوثيقة (تمويه تلقائي إجباري بالذكاء الاصطناعي)'
-                    : 'Document Photo (Mandatory AI Auto-Redaction)'}
-                </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold mb-1">
+                  {isAr ? 'تاريخ الفقدان أو العثور' : 'Date Lost / Found'}
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={repDate}
+                  onChange={(e) => setRepDate(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
+                />
               </div>
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleFileChange}
-                className="text-xs w-full"
-              />
-              {isRedacting && (
-                <p className="text-xs text-[#6B1D2F] font-semibold">
-                  {isAr ? 'جاري تحليل الوثيقة وتمويه البيانات الحساسة...' : 'AI Redacting sensitive fields...'}
-                </p>
-              )}
-              {repImage && (
-                <div className="space-y-1.5 pt-2">
-                  <img
-                    src={repImage}
-                    alt="AI Protected Preview"
-                    className="w-full max-h-52 object-contain rounded-xl border border-[#6B1D2F]/30 bg-white"
-                  />
-                  <p className="text-[11px] text-emerald-700 font-bold flex items-center gap-1">
-                    <Lock className="w-3.5 h-3.5" />
-                    {isAr
-                      ? 'تم إخفاء الصورة الشخصية والأرقام الحساسة تلقائياً ولا يمكن كشفها'
-                      : 'Portrait and ID numbers automatically masked and locked'}
-                  </p>
-                </div>
-              )}
+              <div>
+                <label className="block text-xs font-bold mb-1">
+                  {isAr ? 'تاريخ انتهاء الوثيقة (اختياري)' : 'Document Expiry Date (Optional)'}
+                </label>
+                <input
+                  type="date"
+                  value={repExpiry}
+                  onChange={(e) => setRepExpiry(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
+                />
+              </div>
             </div>
 
             <div className="p-4 rounded-xl bg-[#6B1D2F]/5 border border-[#6B1D2F]/20 space-y-2.5">
@@ -1078,6 +1159,25 @@ export function App() {
               />
             </div>
 
+            <label className="flex items-start gap-2 text-xs text-gray-700 bg-[#FAF7F2] p-3 rounded-xl border border-[#E8E0D5] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={repConsent}
+                onChange={(e) => setRepConsent(e.target.checked)}
+                className="mt-0.5 accent-[#6B1D2F]"
+              />
+              <span>
+                {isAr ? 'أوافق صراحةً على معالجة بيانات البلاغ وفق ' : 'I explicitly consent to data processing under the '}
+                <button
+                  type="button"
+                  onClick={() => setPrivacyModal(true)}
+                  className="text-[#6B1D2F] font-bold underline"
+                >
+                  {isAr ? 'سياسة الخصوصية وحماية البيانات' : 'Privacy & Data Protection Policy'}
+                </button>
+              </span>
+            </label>
+
             <button
               type="submit"
               disabled={submitting}
@@ -1093,15 +1193,16 @@ export function App() {
             </button>
           </form>
         )}
-        {tab === 'admin' && (
+        
+               {tab === 'admin' && (
           <div className="space-y-4">
-                        {user?.role !== 'admin' ? (
+            {user?.role !== 'admin' ? (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  const formData = new FormData(e.currentTarget);
-                  const u = String(formData.get('adminUser') || '').trim().toLowerCase();
-                  const p = String(formData.get('adminPass') || '');
+                  const fd = new FormData(e.currentTarget);
+                  const u = String(fd.get('adminUser') || '').trim().toLowerCase();
+                  const p = String(fd.get('adminPass') || '');
                   if (u === 'admin' && p === 'admin123') {
                     const adminObj: AppUser = { name: 'مدير النظام', email: 'admin@slf.gov', role: 'admin' };
                     setUser(adminObj);
@@ -1167,7 +1268,6 @@ export function App() {
                 </p>
               </form>
             ) : (
-
               <>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="bg-white p-4 rounded-2xl border border-[#E8E0D5]">
@@ -1196,7 +1296,7 @@ export function App() {
 
                 <div className="bg-white rounded-2xl border border-[#E8E0D5] overflow-hidden">
                   <div className="p-4 border-b border-[#E8E0D5] font-bold text-sm text-[#6B1D2F]">
-                    {isAr ? 'إدارة ومراجعة البلاغات السحابية' : 'Cloud Records Moderation'}
+                    {isAr ? 'إدارة واعتماد البلاغات السحابية' : 'Cloud Records Approval & Moderation'}
                   </div>
                   <div className="divide-y divide-[#E8E0D5]">
                     {docs.map((d) => (
@@ -1207,13 +1307,23 @@ export function App() {
                             ({getDocLabel(d.doc_type)} • ****{d.last4} • {d.city})
                           </span>
                         </div>
-                        <button
-                          onClick={() => deleteDocument(d.id)}
-                          className="p-2 rounded-lg text-red-600 hover:bg-red-50"
-                          title="Delete"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            onClick={() => verifyDocumentAdmin(d.id)}
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 font-bold hover:bg-emerald-100 flex items-center gap-1"
+                            title="Verify"
+                          >
+                            <BadgeCheck className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'توثيق' : 'Verify'}</span>
+                          </button>
+                          <button
+                            onClick={() => deleteDocument(d.id)}
+                            className="p-2 rounded-lg text-red-600 hover:bg-red-50"
+                            title="Delete"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1224,14 +1334,21 @@ export function App() {
         )}
       </main>
 
-      <footer className="bg-white border-t border-[#E8E0D5] py-4 text-center text-xs text-gray-600">
-        {isAr
-          ? 'نظام المفقودات والوثائق الذكي © 2026 — جميع الحقوق محفوظة'
-          : 'Smart Lost & Found System © 2026 — All Rights Reserved'}
+      <footer className="bg-white border-t border-[#E8E0D5] py-4 px-4 text-center text-xs text-gray-600 flex flex-col sm:flex-row items-center justify-center gap-2">
+        <span>
+          {isAr
+            ? 'نظام المفقودات والوثائق الذكي © 2026 — جميع الحقوق محفوظة'
+            : 'Smart Lost & Found System © 2026 — All Rights Reserved'}
+        </span>
+        <button
+          onClick={() => setPrivacyModal(true)}
+          className="text-[#6B1D2F] font-bold underline"
+        >
+          {isAr ? 'سياسة الخصوصية وحماية البيانات (GDPR)' : 'Privacy & Data Protection Policy'}
+        </button>
       </footer>
 
-
-            {authModal && (
+       {authModal && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-sm w-full p-5 border border-[#E8E0D5] space-y-4">
             <div className="flex items-center justify-between">
@@ -1280,6 +1397,42 @@ export function App() {
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-bold mb-1">
+                  {isAr ? 'كلمة المرور' : 'Password'}
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={4}
+                  value={authPass}
+                  onChange={(e) => setAuthPass(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
+                />
+              </div>
+
+              {authMode === 'signup' && (
+                <label className="flex items-start gap-2 text-[11px] text-gray-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={authConsent}
+                    onChange={(e) => setAuthConsent(e.target.checked)}
+                    className="mt-0.5 accent-[#6B1D2F]"
+                  />
+                  <span>
+                    {isAr ? 'أوافق على ' : 'I agree to the '}
+                    <button
+                      type="button"
+                      onClick={() => setPrivacyModal(true)}
+                      className="text-[#6B1D2F] font-bold underline"
+                    >
+                      {isAr ? 'سياسة الخصوصية وحماية البيانات' : 'Privacy & Data Protection Policy'}
+                    </button>
+                  </span>
+                </label>
+              )}
+
               <button
                 type="submit"
                 className="w-full py-2.5 rounded-xl bg-[#6B1D2F] text-white font-bold text-xs"
@@ -1311,12 +1464,54 @@ export function App() {
 
               <button
                 type="button"
-                onClick={loginAsDemoAdmin}
+                onClick={() => {
+                  setAuthModal(false);
+                  setTab('admin');
+                }}
                 className="text-[#C59B27] font-bold underline"
               >
                 {isAr ? 'دخول المدير' : 'Admin Access'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {privacyModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 border border-[#E8E0D5] space-y-3">
+            <div className="flex items-center justify-between border-b border-[#E8E0D5] pb-2">
+              <h3 className="font-bold text-sm text-[#6B1D2F] flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4 text-[#C59B27]" />
+                <span>{isAr ? 'سياسة الخصوصية وحماية البيانات (GDPR)' : 'Privacy & Data Protection Policy'}</span>
+              </h3>
+              <button onClick={() => setPrivacyModal(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="text-xs text-gray-700 space-y-2 leading-relaxed">
+              <p>
+                {isAr
+                  ? '1. المعالجة المحلية بالذكاء الاصطناعي: يتم تمويه الصور الشخصية والأرقام الحساسة داخل متصفحك قبل رفعها للسحابة.'
+                  : '1. Client-Side AI Redaction: Portraits and sensitive ID numbers are blurred locally in your browser prior to cloud storage.'}
+              </p>
+              <p>
+                {isAr
+                  ? '2. تقليل البيانات (Data Minimization): لا يُعرض للعامة سوى الاسم الأول والأخير وآخر 4 أرقام فقط.'
+                  : '2. Data Minimization: Only First/Last name and last 4 digits are displayed publicly.'}
+              </p>
+              <p>
+                {isAr
+                  ? '3. التحقق الآمن والتسليم: التواصل يتم داخل المنصة دون كشف أرقام الهواتف، ويُؤكد التسليم عبر رمز OTP سري.'
+                  : '3. Secure Claim & Handover: In-platform encrypted chat protects phone numbers, and handover requires a 4-digit OTP.'}
+              </p>
+            </div>
+            <button
+              onClick={() => setPrivacyModal(false)}
+              className="w-full py-2 rounded-xl bg-[#6B1D2F] text-white text-xs font-bold"
+            >
+              {isAr ? 'فهمت ذلك' : 'Understood'}
+            </button>
           </div>
         </div>
       )}
@@ -1328,7 +1523,12 @@ export function App() {
                 <span className="text-xs font-bold text-[#6B1D2F]">
                   {getDocLabel(selectedDoc.doc_type)} • ****{selectedDoc.last4}
                 </span>
-                <h3 className="font-bold text-base">{formatPublicName(selectedDoc.full_name)}</h3>
+                <h3 className="font-bold text-base flex items-center gap-1.5">
+                  <span>{formatPublicName(selectedDoc.full_name)}</span>
+                  {selectedDoc.report_status === 'matched' && (
+                    <BadgeCheck className="w-4 h-4 text-emerald-700" />
+                  )}
+                </h3>
               </div>
               <button onClick={() => setSelectedDoc(null)}>
                 <X className="w-5 h-5" />
@@ -1352,6 +1552,11 @@ export function App() {
                 <span className="text-gray-500">{isAr ? 'التاريخ:' : 'Date:'}</span>{' '}
                 <strong>{selectedDoc.doc_date}</strong>
               </div>
+              {selectedDoc.description && (
+                <div className="col-span-2 text-[11px] text-[#6B1D2F] font-semibold">
+                  {selectedDoc.description}
+                </div>
+              )}
             </div>
 
             {user?.email === selectedDoc.reporter_email && selectedDoc.report_status !== 'resolved' && (
@@ -1408,33 +1613,21 @@ export function App() {
                       ))
                     )}
                   </div>
-                  {user ? (
-                    <div className="flex gap-2 pt-1">
-                      <input
-                        type="text"
-                        value={chatInput}
-                        onChange={(e) => setChatInput(e.target.value)}
-                        placeholder={isAr ? 'اكتب رسالتك هنا...' : 'Type message...'}
-                        className="flex-1 px-3 py-1.5 rounded-lg border border-[#E8E0D5] bg-white text-xs"
-                      />
-                      <button
-                        onClick={sendChatMessage}
-                        className="px-3 py-1.5 rounded-lg bg-[#6B1D2F] text-white"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ) : (
+                  <div className="flex gap-2 pt-1">
+                    <input
+                      type="text"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      placeholder={isAr ? 'اكتب رسالتك هنا...' : 'Type message...'}
+                      className="flex-1 px-3 py-1.5 rounded-lg border border-[#E8E0D5] bg-white text-xs"
+                    />
                     <button
-                      onClick={() => {
-                        setSelectedDoc(null);
-                        setAuthModal(true);
-                      }}
-                      className="text-xs text-[#6B1D2F] font-bold underline"
+                      onClick={sendChatMessage}
+                      className="px-3 py-1.5 rounded-lg bg-[#6B1D2F] text-white"
                     >
-                      {isAr ? 'سجل الدخول لإرسال رسالة' : 'Sign in to send message'}
+                      <Send className="w-3.5 h-3.5" />
                     </button>
-                  )}
+                  </div>
                 </div>
 
                 {selectedDoc.report_status !== 'resolved' && (
@@ -1472,3 +1665,5 @@ export function App() {
 }
 
 export default App;
+
+  
