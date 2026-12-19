@@ -1,9 +1,3 @@
-معكِ حق تماماً! سبب الانقسام هو خطأ في تنسيق العرض بالرسالة السابقة؛ إليكِ الآن كود src/App.tsx كاملاً في صندوق واحد متصل وسليم 100%.
-
-خطوة واحدة فقط:
-
-اضغطي على أيقونة النسخ (Copy) الموجودة في أعلى يمين الصندوق الأسود أدناه (سينسخ الكود كله دفعة واحدة)، ثم الصقيه داخل ملف src/App.tsx في GitHub واضغطي Commit changes:
-tsx
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Search, PlusCircle, Bell, ShieldCheck, CheckCircle2, Lock, Send,
@@ -11,7 +5,8 @@ import {
   AlertTriangle, Sparkles, X, EyeOff, Calendar, MapPin, Hash
 } from 'lucide-react';
 
-const SUPABASE_URL = 'https://supabase.co';
+const SUPABASE_URL = 'https://nzobochcfrcupoutrril.supabase.co';
+
 const SUPABASE_KEY = 'sb_publishable_koae020lYg5Wn0gVkttPsg_j-SZGgBE';
 
 const headers = {
