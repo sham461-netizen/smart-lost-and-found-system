@@ -1,12 +1,14 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Search, PlusCircle, Bell, ShieldCheck, CheckCircle2, Lock, Send,
-  User, LogOut, LayoutDashboard, Globe, FileText, Trash2, KeyRound,
-  AlertTriangle, Sparkles, X, EyeOff, Calendar, MapPin, Hash
+  LogOut, LayoutDashboard, Globe, FileText, Trash2, KeyRound,
+  Sparkles, X, EyeOff, Calendar, MapPin, Hash
 } from 'lucide-react';
 
-const SUPABASE_URL = 'https://nzobochcfrcupoutrril.supabase.co';
-
+// ============================================================================
+// 1. CLOUD DATABASE CONFIGURATION (SUPABASE REST API)
+// ============================================================================
+const SUPABASE_URL = 'https://' + 'nzobochcfrcupoutrril' + '.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_koae020lYg5Wn0gVkttPsg_j-SZGgBE';
 
 const headers = {
@@ -16,6 +18,9 @@ const headers = {
   Prefer: 'return=representation',
 };
 
+// ============================================================================
+// 2. DATA MODELS & INTERFACES
+// ============================================================================
 interface DocRecord {
   id: string;
   status: 'lost' | 'found';
@@ -50,6 +55,9 @@ interface AppUser {
   role: 'user' | 'admin';
 }
 
+// ============================================================================
+// 3. SUPPORTED OFFICIAL DOCUMENT CATEGORIES (8 TYPES) & PRESETS
+// ============================================================================
 const DOC_TYPES = [
   { id: 'Passport', ar: 'جواز سفر', en: 'Passport' },
   { id: 'National ID', ar: 'بطاقة رقم قومي / هوية', en: 'National ID Card' },
@@ -70,12 +78,16 @@ const SECURITY_PRESETS_AR = [
   'ما هي فصيلة الدم أو علامة مميزة بالوثيقة؟',
 ];
 
+// ============================================================================
+// 4. PRIVACY MASKING & WEIGHTED SMART MATCHING ENGINE
+// ============================================================================
 function formatPublicName(fullName: string): string {
   const parts = fullName.trim().split(/\s+/);
   if (parts.length <= 2) return fullName.trim();
   return parts[0] + ' ' + parts[parts.length - 1];
 }
 
+// Multi-criteria matching: Type (40%) + Name (30%) + City (20%) + Digits (10%)
 function computeMatchScore(a: DocRecord, b: DocRecord): number {
   if (a.id === b.id || a.status === b.status) return 0;
   let score = 0;
@@ -89,6 +101,7 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
   return score;
 }
 
+// Mandatory Document-Aware AI Auto-Redaction (Blurs Portrait, IDs & MRZ)
 async function applyMandatoryAIRedaction(file: File, docType: string): Promise<string> {
   return new Promise((resolve) => {
     const reader = new FileReader();
@@ -149,7 +162,9 @@ async function applyMandatoryAIRedaction(file: File, docType: string): Promise<s
     reader.readAsDataURL(file);
   });
 }
-
+// ============================================================================
+// 5. MAIN APPLICATION COMPONENT & CLOUD SYNC
+// ============================================================================
 export function App() {
   const [lang, setLang] = useState<'ar' | 'en'>('ar');
   const [tab, setTab] = useState<'browse' | 'report' | 'admin'>('browse');
@@ -160,11 +175,13 @@ export function App() {
     return saved ? JSON.parse(saved) : null;
   });
 
+  // Search & Filter States
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<'all' | 'lost' | 'found'>('all');
   const [filterType, setFilterType] = useState('all');
   const [filterCity, setFilterCity] = useState('all');
 
+  // Modals & Alerts
   const [authModal, setAuthModal] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('signup');
   const [authName, setAuthName] = useState('');
@@ -173,12 +190,14 @@ export function App() {
   const [selectedDoc, setSelectedDoc] = useState<DocRecord | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  // Verification, Chat & OTP States
   const [answerInput, setAnswerInput] = useState('');
   const [unlockedIds, setUnlockedIds] = useState<string[]>([]);
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [otpInput, setOtpInput] = useState('');
 
+  // Report Form States
   const [repStatus, setRepStatus] = useState<'lost' | 'found'>('lost');
   const [repType, setRepType] = useState('Passport');
   const [repName, setRepName] = useState('');
@@ -204,6 +223,7 @@ export function App() {
     setTimeout(() => setToast(null), 4000);
   };
 
+  // Sync documents from Supabase Cloud
   const fetchDocs = async () => {
     try {
       setLoading(true);
@@ -225,6 +245,7 @@ export function App() {
     fetchDocs();
   }, []);
 
+  // Compute Smart Matches across active reports
   const smartMatches = useMemo(() => {
     const pairs: { lost: DocRecord; found: DocRecord; score: number }[] = [];
     const lostList = docs.filter((d) => d.status === 'lost' && d.report_status !== 'resolved');
@@ -232,14 +253,13 @@ export function App() {
     lostList.forEach((l) => {
       foundList.forEach((f) => {
         const score = computeMatchScore(l, f);
-        if (score >= 60) {
-          pairs.push({ lost: l, found: f, score });
-        }
+        if (score >= 60) pairs.push({ lost: l, found: f, score });
       });
     });
     return pairs;
   }, [docs]);
 
+  // Multi-criteria search & filter
   const filteredDocs = useMemo(() => {
     return docs.filter((d) => {
       if (filterStatus !== 'all' && d.status !== filterStatus) return false;
@@ -257,7 +277,7 @@ export function App() {
       return true;
     });
   }, [docs, filterStatus, filterType, filterCity, search]);
-
+    // User Sign Up & Login Handler
   const handleAuthSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!authEmail.trim()) return;
@@ -273,793 +293,1038 @@ export function App() {
     showToast(isAr ? 'مرحباً بك، ' + newUser.name : 'Welcome, ' + newUser.name);
   };
 
+  // Administrator Mode Login
   const loginAsDemoAdmin = () => {
     const adminUser: AppUser = { name: 'مدير النظام', email: 'admin@slf.gov', role: 'admin' };
     setUser(adminUser);
     localStorage.setItem('slf_user', JSON.stringify(adminUser));
-    
-setAuthModal(false);
-setTab('admin');
-showToast(isAr ? 'تم تفعيل وضع مدير النظام بنجاح' : 'Admin mode activated');
-};
-const logout = () => {
-setUser(null);
-localStorage.removeItem('slf_user');
-setTab('browse');
-};
-const handleFileChange = async (e: React.ChangeEvent) => {
-const file = e.target.files?.[0];
-if (!file) return;
-setIsRedacting(true);
-const protectedDataUrl = await applyMandatoryAIRedaction(file, repType);
-setRepImage(protectedDataUrl);
-setIsRedacting(false);
-showToast(
-isAr
-? 'تم تمويه الصورة الشخصية والأرقام الحساسة تلقائياً بواسطة الذكاء الاصطناعي'
-: 'Sensitive fields and portrait auto-redacted by AI'
-);
-};
-const handleReportSubmit = async (e: React.FormEvent) => {
-e.preventDefault();
-if (!user) {
-setAuthModal(true);
-return;
+    setAuthModal(false);
+    setTab('admin');
+    showToast(isAr ? 'تم تفعيل وضع مدير النظام بنجاح' : 'Admin mode activated');
+  };
+
+  const logout = () => {
+    setUser(null);
+    localStorage.removeItem('slf_user');
+    setTab('browse');
+  };
+
+  // Mandatory AI Auto-Redaction on image upload
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsRedacting(true);
+    const protectedDataUrl = await applyMandatoryAIRedaction(file, repType);
+    setRepImage(protectedDataUrl);
+    setIsRedacting(false);
+    showToast(
+      isAr
+        ? 'تم تمويه الصورة الشخصية والأرقام الحساسة تلقائياً بواسطة الذكاء الاصطناعي'
+        : 'Sensitive fields and portrait auto-redacted by AI'
+    );
+  };
+
+  // Publish Report to Supabase Cloud
+  const handleReportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) {
+      setAuthModal(true);
+      return;
+    }
+    if (repLast4.length !== 4 || !/^\d{4}$/.test(repLast4)) {
+      showToast(isAr ? 'يرجى إدخال آخر 4 أرقام صحيحة من الوثيقة' : 'Please enter exact 4 digits');
+      return;
+    }
+    setSubmitting(true);
+    const otp = Math.floor(1000 + Math.random() * 9000).toString();
+    const payload = {
+      status: repStatus,
+      doc_type: repType,
+      full_name: repName.trim(),
+      last4: repLast4.trim(),
+      city: repCity,
+      doc_date: repDate,
+      description: repDesc.trim(),
+      security_question: repQuestion.trim(),
+      security_answer: repAnswer.trim(),
+      image_url: repImage || null,
+      report_status: 'open',
+      handover_otp: otp,
+      reporter_name: user.name,
+      reporter_email: user.email,
+    };
+
+    try {
+      const res = await fetch(SUPABASE_URL + '/rest/v1/documents', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        await fetchDocs();
+        setTab('browse');
+        setRepName('');
+        setRepLast4('');
+        setRepDesc('');
+        setRepAnswer('');
+        setRepImage('');
+        showToast(
+          isAr
+            ? 'تم نشر البلاغ ومزامنته سحابياً بنجاح!'
+            : 'Report published and synced to cloud!'
+        );
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+  // Open Document Detail Modal & Load Messages
+  const openDocDetail = async (doc: DocRecord) => {
+    setSelectedDoc(doc);
+    setAnswerInput('');
+    setOtpInput('');
+    try {
+      const res = await fetch(
+        SUPABASE_URL + '/rest/v1/messages?doc_id=eq.' + doc.id + '&order=created_at.asc',
+        { headers }
+      );
+      if (res.ok) setMessages(await res.json());
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  // Verify Ownership via Security Question
+  const verifySecurityAnswer = () => {
+    if (!selectedDoc) return;
+    const expected = selectedDoc.security_answer.trim().toLowerCase();
+    const given = answerInput.trim().toLowerCase();
+    if (given === expected || given.includes(expected) || expected.includes(given)) {
+      setUnlockedIds((prev) => [...prev, selectedDoc.id]);
+      showToast(isAr ? 'إجابة صحيحة! تم فتح المحادثة الآمنة' : 'Verified! Secure chat unlocked');
+    } else {
+      showToast(isAr ? 'إجابة غير مطابقة للسجل، حاول مرة أخرى' : 'Incorrect answer, try again');
+    }
+  };
+
+  // Send In-Platform Secure Chat Message
+  const sendChatMessage = async () => {
+    if (!selectedDoc || !user || !chatInput.trim()) return;
+    const msgPayload = {
+      doc_id: selectedDoc.id,
+      sender_name: user.name,
+      sender_email: user.email,
+      text: chatInput.trim(),
+    };
+    const res = await fetch(SUPABASE_URL + '/rest/v1/messages', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(msgPayload),
+    });
+    if (res.ok) {
+      const saved = await res.json();
+      setMessages((prev) => [...prev, ...saved]);
+      setChatInput('');
+    }
+  };
+
+  // Confirm Physical Handover via 4-Digit OTP
+  const confirmHandoverOTP = async () => {
+    if (!selectedDoc) return;
+    if (otpInput.trim() === selectedDoc.handover_otp) {
+      await fetch(SUPABASE_URL + '/rest/v1/documents?id=eq.' + selectedDoc.id, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ report_status: 'resolved' }),
+      });
+      await fetchDocs();
+      setSelectedDoc({ ...selectedDoc, report_status: 'resolved' });
+      showToast(
+        isAr
+          ? 'تم تأكيد تسليم الوثيقة بنجاح وتحديث الحالة إلى مسترجعة!'
+          : 'Handover verified! Status updated to Resolved.'
+      );
+    } else {
+      showToast(isAr ? 'رمز التسليم (OTP) غير صحيح' : 'Invalid Handover OTP');
+    }
+  };
+
+  const deleteDocument = async (id: string) => {
+    await fetch(SUPABASE_URL + '/rest/v1/documents?id=eq.' + id, {
+      method: 'DELETE',
+      headers,
+    });
+    await fetchDocs();
+    showToast(isAr ? 'تم حذف البلاغ بنجاح' : 'Record deleted');
+  };
+
+  const getDocLabel = (typeId: string) => {
+    const found = DOC_TYPES.find((t) => t.id === typeId);
+    return found ? (isAr ? found.ar : found.en) : typeId;
+  };
+  return (
+    <div className="min-h-screen bg-[#FAF7F2] text-[#2D0A12] font-sans overflow-x-hidden flex flex-col">
+      {toast && (
+        <div className="fixed bottom-5 inset-x-4 sm:inset-x-auto sm:end-6 z-50 bg-[#6B1D2F] text-white px-4 py-3 rounded-xl shadow-xl border border-[#C59B27] flex items-center gap-2 text-sm">
+          <Sparkles className="w-4 h-4 text-[#C59B27] shrink-0" />
+          <span>{toast}</span>
+        </div>
+      )}
+
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-[#E8E0D5]">
+        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+          <div onClick={() => setTab('browse')} className="flex items-center gap-2.5 cursor-pointer">
+            <div className="w-9 h-9 rounded-xl bg-[#6B1D2F] text-white flex items-center justify-center shadow-sm">
+              <ShieldCheck className="w-5 h-5 text-[#C59B27]" />
+            </div>
+            <div>
+              <h1 className="font-bold text-sm sm:text-base text-[#6B1D2F] leading-tight">
+                {isAr ? 'نظام المفقودات والوثائق الذكي' : 'Smart Lost & Found System'}
+              </h1>
+              <p className="text-[11px] text-[#2D0A12]/60 hidden sm:block">
+                {isAr ? 'حماية خصوصية مدعومة بالذكاء الاصطناعي' : 'AI-Protected Document Recovery'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setLang(isAr ? 'en' : 'ar')}
+              className="px-3 py-1.5 rounded-lg border border-[#E8E0D5] bg-[#FAF7F2] hover:bg-[#6B1D2F] hover:text-white text-xs font-semibold flex items-center gap-1.5 transition"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>{isAr ? 'EN' : 'عربي'}</span>
+            </button>
+
+            <div className="relative">
+              <button
+                onClick={() => setNotifOpen(!notifOpen)}
+                aria-label="Notifications"
+                className="p-2 rounded-lg border border-[#E8E0D5] bg-[#FAF7F2] hover:bg-[#E8E0D5]/50 relative"
+              >
+                <Bell className="w-4 h-4 text-[#6B1D2F]" />
+                {smartMatches.length > 0 && (
+                  <span className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-[#C59B27] text-[#2D0A12] text-[10px] font-bold flex items-center justify-center">
+                    {smartMatches.length}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <div className="fixed inset-x-4 top-16 sm:absolute sm:inset-x-auto sm:end-0 sm:top-11 sm:w-80 bg-white rounded-2xl shadow-2xl border border-[#E8E0D5] p-4 z-50">
+                  <div className="flex items-center justify-between pb-2 mb-2 border-b border-[#E8E0D5]">
+                    <span className="font-bold text-xs text-[#6B1D2F]">
+                      {isAr ? 'تنبيهات المطابقة الذكية' : 'Smart Match Alerts'}
+                    </span>
+                    <button onClick={() => setNotifOpen(false)}>
+                      <X className="w-4 h-4 text-gray-500" />
+                    </button>
+                  </div>
+                  {smartMatches.length === 0 ? (
+                    <p className="text-xs text-gray-500 py-4 text-center">
+                      {isAr ? 'لا توجد مطابقات جديدة حالياً' : 'No new matches yet'}
+                    </p>
+                  ) : (
+                    <div className="space-y-2 max-h-64 overflow-y-auto">
+                      {smartMatches.map((m, idx) => (
+                        <div
+                          key={idx}
+                          onClick={() => {
+                            setNotifOpen(false);
+                            openDocDetail(m.found);
+                          }}
+                          className="p-2.5 rounded-xl bg-[#FAF7F2] border border-[#C59B27]/40 cursor-pointer hover:bg-[#C59B27]/10"
+                        >
+                          <div className="flex items-center justify-between text-xs font-bold text-[#6B1D2F]">
+                            <span>{getDocLabel(m.found.doc_type)}</span>
+                            <span className="text-[#C59B27]">{isAr ? 'تطابق ' + m.score + '%' : m.score + '% Match'}</span>
+                          </div>
+                          <p className="text-[11px] text-gray-700 mt-1">
+                            {formatPublicName(m.found.full_name)} • ****{m.found.last4} ({m.found.city})
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {user ? (
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-semibold bg-[#FAF7F2] border border-[#E8E0D5] px-2.5 py-1.5 rounded-lg truncate max-w-[90px]">
+                  {user.name}
+                </span>
+                <button
+                  onClick={logout}
+                  title={isAr ? 'تسجيل الخروج' : 'Logout'}
+                  className="p-2 rounded-lg border border-[#E8E0D5] text-[#6B1D2F] hover:bg-red-50"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => setAuthModal(true)}
+                className="px-3.5 py-1.5 rounded-lg bg-[#6B1D2F] text-white text-xs font-semibold hover:bg-[#521423] transition"
+              >
+                {isAr ? 'تسجيل الدخول' : 'Sign In'}
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="max-w-6xl mx-auto px-4 pb-2.5 flex items-center gap-2 overflow-x-auto">
+          <button
+            onClick={() => setTab('browse')}
+            className={
+              'px-4 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition ' +
+              (tab === 'browse' ? 'bg-[#6B1D2F] text-white' : 'bg-[#FAF7F2] text-[#2D0A12] border border-[#E8E0D5]')
+            }
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span>{isAr ? 'استعراض البلاغات' : 'Browse Reports'}</span>
+          </button>
+          <button
+            onClick={() => setTab('report')}
+            className={
+              'px-4 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition ' +
+              (tab === 'report' ? 'bg-[#6B1D2F] text-white' : 'bg-[#FAF7F2] text-[#2D0A12] border border-[#E8E0D5]')
+            }
+          >
+            <PlusCircle className="w-3.5 h-3.5" />
+            <span>{isAr ? 'تقديم بلاغ جديد' : 'Submit Report'}</span>
+          </button>
+          <button
+            onClick={() => setTab('admin')}
+            className={
+              'px-4 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition ' +
+              (tab === 'admin' ? 'bg-[#6B1D2F] text-white' : 'bg-[#FAF7F2] text-[#2D0A12] border border-[#E8E0D5]')
+            }
+          >
+            <LayoutDashboard className="w-3.5 h-3.5" />
+            <span>{isAr ? 'لوحة الإدارة والإحصائيات' : 'Admin Dashboard'}</span>
+          </button>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-6">
+        {tab === 'browse' && (
+          <div className="space-y-5">
+            {smartMatches.length > 0 && (
+              <div className="bg-gradient-to-r from-[#6B1D2F] to-[#4A121F] text-white rounded-2xl p-4 shadow-md border border-[#C59B27] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-[#C59B27]/20 flex items-center justify-center shrink-0">
+                    <Sparkles className="w-5 h-5 text-[#C59B27]" />
+                  </div>
+                  <div>
+                    <h2 className="font-bold text-sm">
+                      {isAr
+                        ? 'تم اكتشاف ' + smartMatches.length + ' تطابق ذكي بين البلاغات المفقودة والمعثور عليها!'
+                        : smartMatches.length + ' High-Confidence Smart Match(es) Detected!'}
+                    </h2>
+                    <p className="text-xs text-white/80 mt-0.5">
+                      {isAr
+                        ? 'اضغط على أي بلاغ متطابق للإجابة على سؤال إثبات الملكية وبدء الاستلام.'
+                        : 'Click a matched document to verify ownership and initiate handover.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => openDocDetail(smartMatches[0].found)}
+                  className="px-4 py-2 rounded-xl bg-[#C59B27] text-[#2D0A12] font-bold text-xs whitespace-nowrap hover:opacity-95"
+                >
+                  {isAr ? 'عرض التطابق الآن' : 'View Match Now'}
+                </button>
+              </div>
+            )}
+
+            <div className="bg-white p-4 rounded-2xl border border-[#E8E0D5] shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="relative">
+                <Search className="w-4 h-4 text-gray-400 absolute top-2.5 start-3" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={isAr ? 'ابحث بالاسم، المدينة، أو آخر 4 أرقام...' : 'Search name, city, or last 4 digits...'}
+                  className="w-full ps-9 pe-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs focus:outline-none focus:border-[#6B1D2F]"
+                />
+              </div>
+
+              <select
+                value={filterStatus}
+                onChange={(e) => setFilterStatus(e.target.value as 'all' | 'lost' | 'found')}
+                className="px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
+              >
+                <option value="all">{isAr ? 'جميع الحالات (مفقود / موجود)' : 'All Statuses'}</option>
+                <option value="lost">{isAr ? 'وثائق مفقودة' : 'Lost Documents'}</option>
+                <option value="found">{isAr ? 'وثائق معثور عليها' : 'Found Documents'}</option>
+              </select>
+
+              <select
+                value={filterType}
+                onChange={(e) => setFilterType(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
+              >
+                <option value="all">{isAr ? 'جميع أنواع الوثائق (8 أنواع)' : 'All Document Types'}</option>
+                {DOC_TYPES.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {isAr ? t.ar : t.en}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={filterCity}
+                onChange={(e) => setFilterCity(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
+              >
+                <option value="all">{isAr ? 'جميع المدن' : 'All Cities'}</option>
+                {CITIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+        
+            {loading ? (
+              <div className="text-center py-12 text-sm text-[#6B1D2F] font-semibold">
+                {isAr ? 'جاري تحميل البلاغات من قاعدة البيانات السحابية...' : 'Loading records...'}
+              </div>
+            ) : filteredDocs.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-[#E8E0D5] p-10 text-center">
+                <FileText className="w-10 h-10 text-[#6B1D2F]/40 mx-auto mb-2" />
+                <p className="text-sm font-semibold text-gray-600">
+                  {isAr ? 'لا توجد بلاغات مطابقة لبحثك حالياً.' : 'No matching documents found.'}
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {filteredDocs.map((doc) => {
+                  const hasMatch = smartMatches.some(
+                    (m) => m.lost.id === doc.id || m.found.id === doc.id
+                  );
+                  return (
+                    <div
+                      key={doc.id}
+                      className="bg-white rounded-2xl border border-[#E8E0D5] shadow-sm overflow-hidden flex flex-col justify-between hover:shadow-md transition"
+                    >
+                      <div className="relative h-40 bg-[#FAF7F2] border-b border-[#E8E0D5] flex items-center justify-center overflow-hidden">
+                        {doc.image_url ? (
+                          <img
+                            src={doc.image_url}
+                            alt="Protected Document"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="text-center p-4">
+                            <EyeOff className="w-8 h-8 text-[#6B1D2F]/40 mx-auto mb-1" />
+                            <span className="text-[11px] font-semibold text-[#6B1D2F]/70">
+                              {isAr ? 'بلاغ نصي محمي البيانات' : 'Privacy-Protected Record'}
+                            </span>
+                          </div>
+                        )}
+
+                        <span
+                          className={
+                            'absolute top-3 start-3 px-2.5 py-1 rounded-full text-[11px] font-bold shadow-sm ' +
+                            (doc.report_status === 'resolved'
+                              ? 'bg-emerald-700 text-white'
+                              : doc.status === 'lost'
+                              ? 'bg-[#6B1D2F] text-white'
+                              : 'bg-[#C59B27] text-[#2D0A12]')
+                          }
+                        >
+                          {doc.report_status === 'resolved'
+                            ? isAr
+                              ? 'تم الاسترجاع ✓'
+                              : 'Resolved ✓'
+                            : doc.status === 'lost'
+                            ? isAr
+                              ? 'مفقود'
+                              : 'Lost'
+                            : isAr
+                            ? 'معثور عليه'
+                            : 'Found'}
+                        </span>
+
+                        {hasMatch && doc.report_status !== 'resolved' && (
+                          <span className="absolute top-3 end-3 px-2.5 py-1 rounded-full text-[10px] font-bold bg-white text-[#6B1D2F] border border-[#C59B27] shadow-sm flex items-center gap-1">
+                            <Sparkles className="w-3 h-3 text-[#C59B27]" />
+                            {isAr ? 'تطابق ذكي' : 'Smart Match'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="p-4 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-[#6B1D2F]">
+                            {getDocLabel(doc.doc_type)}
+                          </span>
+                          <span className="text-xs font-mono font-bold bg-[#FAF7F2] px-2 py-0.5 rounded border border-[#E8E0D5]">
+                            ****{doc.last4}
+                          </span>
+                        </div>
+
+                        <h3 className="font-bold text-base text-[#2D0A12]">
+                          {formatPublicName(doc.full_name)}
+                        </h3>
+
+                        <div className="flex items-center justify-between text-xs text-gray-600 pt-1">
+                          <span className="flex items-center gap-1">
+                            <MapPin className="w-3.5 h-3.5 text-[#6B1D2F]" />
+                            {doc.city}
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <Calendar className="w-3.5 h-3.5 text-[#6B1D2F]" />
+                            {doc.doc_date}
+                          </span>
+                        </div>
+
+                        <button
+                          onClick={() => openDocDetail(doc)}
+                          className="w-full mt-2 py-2.5 rounded-xl bg-[#6B1D2F] text-white text-xs font-bold hover:bg-[#521423] transition"
+                        >
+                          {isAr ? 'التفاصيل وإثبات الملكية' : 'Details & Claim Verification'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+        {tab === 'report' && (
+          <form
+            onSubmit={handleReportSubmit}
+            className="max-w-2xl mx-auto bg-white rounded-2xl border border-[#E8E0D5] p-5 sm:p-7 shadow-sm space-y-4"
+          >
+            <div className="border-b border-[#E8E0D5] pb-3">
+              <h2 className="font-bold text-lg text-[#6B1D2F]">
+                {isAr ? 'تقديم بلاغ وثيقة مفقودة أو معثور عليها' : 'Report Lost or Found Document'}
+              </h2>
+              <p className="text-xs text-gray-600 mt-1">
+                {isAr
+                  ? 'يقوم نظام الذكاء الاصطناعي تلقائياً وإجبارياً بتمويه الصورة الشخصية والأرقام الحساسة قبل نشر البلاغ.'
+                  : 'Our AI Privacy Shield automatically redacts portraits and sensitive numbers prior to upload.'}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setRepStatus('lost')}
+                className={
+                  'py-2.5 rounded-xl text-xs font-bold border transition ' +
+                  (repStatus === 'lost'
+                    ? 'bg-[#6B1D2F] text-white border-[#6B1D2F]'
+                    : 'bg-[#FAF7F2] text-[#2D0A12] border-[#E8E0D5]')
+                }
+              >
+                {isAr ? 'أبحث عن وثيقتي (مفقود)' : 'I Lost a Document'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setRepStatus('found')}
+                className={
+                  'py-2.5 rounded-xl text-xs font-bold border transition ' +
+                  (repStatus === 'found'
+                    ? 'bg-[#C59B27] text-[#2D0A12] border-[#C59B27]'
+                    : 'bg-[#FAF7F2] text-[#2D0A12] border-[#E8E0D5]')
+                }
+              >
+                {isAr ? 'عثرت على وثيقة (موجود)' : 'I Found a Document'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold mb-1">
+                  {isAr ? 'نوع الوثيقة الرسمية' : 'Document Type'}
+                </label>
+                <select
+                  value={repType}
+                  onChange={(e) => setRepType(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
+                >
+                  {DOC_TYPES.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {isAr ? t.ar : t.en}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">
+                  {isAr ? 'المدينة / المنطقة' : 'City / Area'}
+                </label>
+                <select
+                  value={repCity}
+                  onChange={(e) => setRepCity(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
+                >
+                  {CITIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold mb-1">
+                  {isAr ? 'اسم صاحب الوثيقة (يظهر الاسم الأول والأخير فقط)' : 'Document Holder Name'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={repName}
+                  onChange={(e) => setRepName(e.target.value)}
+                  placeholder={isAr ? 'مثال: ريم أحمد محمود' : 'e.g. Reem Ahmed'}
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold mb-1">
+                  {isAr ? 'آخر 4 أرقام من رقم الوثيقة' : 'Last 4 Digits of Document'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={4}
+                  pattern="\d{4}"
+                  value={repLast4}
+                  onChange={(e) => setRepLast4(e.target.value.replace(/\D/g, ''))}
+                  placeholder="1742"
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold mb-1">
+                {isAr ? 'تاريخ الفقدان أو العثور' : 'Date Lost / Found'}
+              </label>
+              <input
+                type="date"
+                required
+                value={repDate}
+                onChange={(e) => setRepDate(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
+              />
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#C59B27]/50 space-y-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#6B1D2F]">
+                <ShieldCheck className="w-4 h-4 text-[#C59B27]" />
+                <span>
+                  {isAr
+                    ? 'صورة الوثيقة (تمويه تلقائي إجباري بالذكاء الاصطناعي)'
+                    : 'Document Photo (Mandatory AI Auto-Redaction)'}
+                </span>
+              </div>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleFileChange}
+                className="text-xs w-full"
+              />
+              {isRedacting && (
+                <p className="text-xs text-[#6B1D2F] font-semibold">
+                  {isAr ? 'جاري تحليل الوثيقة وتمويه البيانات الحساسة...' : 'AI Redacting sensitive fields...'}
+                </p>
+              )}
+              {repImage && (
+                <div className="space-y-1.5 pt-2">
+                  <img
+                    src={repImage}
+                    alt="AI Protected Preview"
+                    className="w-full max-h-52 object-contain rounded-xl border border-[#6B1D2F]/30 bg-white"
+                  />
+                  <p className="text-[11px] text-emerald-700 font-bold flex items-center gap-1">
+                    <Lock className="w-3.5 h-3.5" />
+                    {isAr
+                      ? 'تم إخفاء الصورة الشخصية والأرقام الحساسة تلقائياً ولا يمكن كشفها'
+                      : 'Portrait and ID numbers automatically masked and locked'}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 rounded-xl bg-[#6B1D2F]/5 border border-[#6B1D2F]/20 space-y-2.5">
+              <label className="block text-xs font-bold text-[#6B1D2F]">
+                {isAr
+                  ? 'سؤال إثبات الملكية (يُطرح على صاحب الوثيقة للتأكد أنه المالك الحقيقي قبل فتح المحادثة)'
+                  : 'Ownership Verification Question (Asked to claimant before unlocking chat)'}
+              </label>
+              <select
+                value={repQuestion}
+                onChange={(e) => setRepQuestion(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-white text-xs"
+              >
+                {SECURITY_PRESETS_AR.map((q, i) => (
+                  <option key={i} value={q}>
+                    {q}
+                  </option>
+                ))}
+              </select>
+
+              <label className="block text-xs font-bold">
+                {isAr ? 'الإجابة الصحيحة (تُحفظ بسرية للتحقق)' : 'Expected Secret Answer'}
+              </label>
+              <input
+                type="text"
+                required
+                value={repAnswer}
+                onChange={(e) => setRepAnswer(e.target.value)}
+                placeholder={isAr ? 'اكتب الإجابة المدونة في الوثيقة...' : 'Enter exact verification answer...'}
+                className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-white text-xs"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-3 rounded-xl bg-[#6B1D2F] text-white font-bold text-sm hover:bg-[#521423] transition"
+            >
+              {submitting
+                ? isAr
+                  ? 'جاري الحفظ والمزامنة...'
+                  : 'Publishing...'
+                : isAr
+                ? 'نشر البلاغ المحمي الآن'
+                : 'Publish Protected Report'}
+            </button>
+          </form>
+        )}
+        {tab === 'admin' && (
+          <div className="space-y-4">
+            {user?.role !== 'admin' ? (
+              <div className="max-w-md mx-auto bg-white rounded-2xl border border-[#E8E0D5] p-6 text-center space-y-3">
+                <Lock className="w-10 h-10 text-[#6B1D2F] mx-auto" />
+                <h2 className="font-bold text-base text-[#6B1D2F]">
+                  {isAr ? 'لوحة تحكم مدير النظام' : 'Administrator Governance Panel'}
+                </h2>
+                <p className="text-xs text-gray-600">
+                  {isAr
+                    ? 'هذا القسم مخصص لمشرفي النظام لمراقبة الإحصائيات وإدارة البلاغات.'
+                    : 'Restricted to administrators for system analytics and moderation.'}
+                </p>
+                <button
+                  onClick={loginAsDemoAdmin}
+                  className="px-5 py-2.5 rounded-xl bg-[#6B1D2F] text-white text-xs font-bold"
+                >
+                  {isAr ? 'الدخول كمدير النظام' : 'Sign In as Administrator'}
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="bg-white p-4 rounded-2xl border border-[#E8E0D5]">
+                    <span className="text-xs text-gray-500">{isAr ? 'إجمالي البلاغات' : 'Total Reports'}</span>
+                    <p className="text-2xl font-bold text-[#6B1D2F] mt-1">{docs.length}</p>
+                  </div>
+                  <div className="bg-white p-4 rounded-2xl border border-[#E8E0D5]">
+                    <span className="text-xs text-gray-500">{isAr ? 'وثائق مفقودة' : 'Lost Cases'}</span>
+                    <p className="text-2xl font-bold text-[#6B1D2F] mt-1">
+                      {docs.filter((d) => d.status === 'lost').length}
+                    </p>
+                  </div>
+                  <div className="bg-white p-4 rounded-2xl border border-[#E8E0D5]">
+                    <span className="text-xs text-gray-500">{isAr ? 'وثائق معثور عليها' : 'Found Cases'}</span>
+                    <p className="text-2xl font-bold text-[#C59B27] mt-1">
+                      {docs.filter((d) => d.status === 'found').length}
+                    </p>
+                  </div>
+                  <div className="bg-white p-4 rounded-2xl border border-[#E8E0D5]">
+                    <span className="text-xs text-gray-500">{isAr ? 'تم استرجاعها بنجاح' : 'Resolved'}</span>
+                    <p className="text-2xl font-bold text-emerald-700 mt-1">
+                      {docs.filter((d) => d.report_status === 'resolved').length}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-2xl border border-[#E8E0D5] overflow-hidden">
+                  <div className="p-4 border-b border-[#E8E0D5] font-bold text-sm text-[#6B1D2F]">
+                    {isAr ? 'إدارة ومراجعة البلاغات السحابية' : 'Cloud Records Moderation'}
+                  </div>
+                  <div className="divide-y divide-[#E8E0D5]">
+                    {docs.map((d) => (
+                      <div key={d.id} className="p-3.5 flex items-center justify-between gap-2 text-xs">
+                        <div>
+                          <span className="font-bold">{formatPublicName(d.full_name)}</span>{' '}
+                          <span className="text-gray-500">
+                            ({getDocLabel(d.doc_type)} • ****{d.last4} • {d.city})
+                          </span>
+                        </div>
+                        <button
+                          onClick={() => deleteDocument(d.id)}
+                          className="p-2 rounded-lg text-red-600 hover:bg-red-50"
+                          title="Delete"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </main>
+
+      <footer className="bg-white border-t border-[#E8E0D5] py-4 text-center text-xs text-gray-600">
+        {isAr
+          ? 'نظام المفقودات والوثائق الذكي © 2026 — جميع الحقوق محفوظة'
+          : 'Smart Lost & Found System © 2026 — All Rights Reserved'}
+      </footer>
+
+
+            {authModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 border border-[#E8E0D5] space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-base text-[#6B1D2F]">
+                {authMode === 'signup'
+                  ? isAr
+                    ? 'إنشاء حساب جديد'
+                    : 'Create New Account'
+                  : isAr
+                  ? 'تسجيل الدخول'
+                  : 'Sign In'}
+              </h3>
+              <button onClick={() => setAuthModal(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAuthSubmit} className="space-y-3">
+              {authMode === 'signup' && (
+                <div>
+                  <label className="block text-xs font-bold mb-1">
+                    {isAr ? 'الاسم الكامل' : 'Full Name'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={authName}
+                    onChange={(e) => setAuthName(e.target.value)}
+                    placeholder={isAr ? 'مثال: ريم أحمد' : 'e.g. Reem Ahmed'}
+                    className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold mb-1">
+                  {isAr ? 'البريد الإلكتروني' : 'Email Address'}
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  placeholder="user@example.com"
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-xl bg-[#6B1D2F] text-white font-bold text-xs"
+              >
+                {authMode === 'signup'
+                  ? isAr
+                    ? 'تسجيل الحساب والدخول'
+                    : 'Register & Continue'
+                  : isAr
+                  ? 'دخول'
+                  : 'Login'}
+              </button>
+            </form>
+
+            <div className="flex items-center justify-between pt-2 border-t border-[#E8E0D5] text-xs">
+              <button
+                type="button"
+                onClick={() => setAuthMode(authMode === 'signup' ? 'login' : 'signup')}
+                className="text-[#6B1D2F] font-semibold underline"
+              >
+                {authMode === 'signup'
+                  ? isAr
+                    ? 'لديك حساب؟ سجل الدخول'
+                    : 'Already have an account?'
+                  : isAr
+                  ? 'إنشاء حساب جديد'
+                  : 'Create an account'}
+              </button>
+
+              <button
+                type="button"
+                onClick={loginAsDemoAdmin}
+                className="text-[#C59B27] font-bold underline"
+              >
+                {isAr ? 'دخول المدير' : 'Admin Access'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {selectedDoc && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 border border-[#E8E0D5] space-y-4">
+            <div className="flex items-center justify-between border-b border-[#E8E0D5] pb-3">
+              <div>
+                <span className="text-xs font-bold text-[#6B1D2F]">
+                  {getDocLabel(selectedDoc.doc_type)} • ****{selectedDoc.last4}
+                </span>
+                <h3 className="font-bold text-base">{formatPublicName(selectedDoc.full_name)}</h3>
+              </div>
+              <button onClick={() => setSelectedDoc(null)}>
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {selectedDoc.image_url && (
+              <img
+                src={selectedDoc.image_url}
+                alt="Protected Document"
+                className="w-full max-h-52 object-contain rounded-xl border border-[#E8E0D5] bg-[#FAF7F2]"
+              />
+            )}
+
+            <div className="grid grid-cols-2 gap-2 text-xs bg-[#FAF7F2] p-3 rounded-xl border border-[#E8E0D5]">
+              <div>
+                <span className="text-gray-500">{isAr ? 'المدينة:' : 'City:'}</span>{' '}
+                <strong>{selectedDoc.city}</strong>
+              </div>
+              <div>
+                <span className="text-gray-500">{isAr ? 'التاريخ:' : 'Date:'}</span>{' '}
+                <strong>{selectedDoc.doc_date}</strong>
+              </div>
+            </div>
+
+            {user?.email === selectedDoc.reporter_email && selectedDoc.report_status !== 'resolved' && (
+              <div className="p-3 rounded-xl bg-[#C59B27]/15 border border-[#C59B27] flex items-center justify-between text-xs">
+                <span className="font-bold text-[#2D0A12]">
+                  {isAr ? 'رمز التسليم السري الخاص بك (OTP):' : 'Your Secret Handover OTP:'}
+                </span>
+                <span className="font-mono font-bold text-base text-[#6B1D2F] tracking-widest">
+                  {selectedDoc.handover_otp}
+                </span>
+              </div>
+            )}
+
+            {!unlockedIds.includes(selectedDoc.id) && user?.email !== selectedDoc.reporter_email ? (
+              <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#6B1D2F]/30 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-[#6B1D2F]">
+                  <KeyRound className="w-4 h-4" />
+                  <span>{isAr ? 'إثبات الملكية مطلوب لفتح المحادثة:' : 'Ownership Verification Required:'}</span>
+                </div>
+                <p className="text-xs font-semibold text-gray-800">{selectedDoc.security_question}</p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={answerInput}
+                    onChange={(e) => setAnswerInput(e.target.value)}
+                    placeholder={isAr ? 'اكتب الإجابة هنا...' : 'Enter answer...'}
+                    className="flex-1 px-3 py-2 rounded-xl border border-[#E8E0D5] bg-white text-xs"
+                  />
+                  <button
+                    onClick={verifySecurityAnswer}
+                    className="px-4 py-2 rounded-xl bg-[#6B1D2F] text-white text-xs font-bold"
+                  >
+                    {isAr ? 'تحقق' : 'Verify'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="border border-[#E8E0D5] rounded-xl p-3 bg-[#FAF7F2] space-y-2">
+                  <h4 className="text-xs font-bold text-[#6B1D2F]">
+                    {isAr ? 'المحادثة الداخلية الآمنة (دون كشف أرقام الهواتف)' : 'Secure In-Platform Chat'}
+                  </h4>
+                  <div className="max-h-36 overflow-y-auto space-y-1.5 text-xs">
+                    {messages.length === 0 ? (
+                      <p className="text-gray-400 text-center py-2">
+                        {isAr ? 'ابدأ المحادثة لتنسيق مكان التسليم الآمن' : 'Start chatting to arrange handover'}
+                      </p>
+                    ) : (
+                      messages.map((m) => (
+                        <div key={m.id} className="bg-white p-2 rounded-lg border border-[#E8E0D5]">
+                          <span className="font-bold text-[#6B1D2F]">{m.sender_name}: </span>
+                          <span>{m.text}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  {user ? (
+                    <div className="flex gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={chatInput}
+                        onChange={(e) => setChatInput(e.target.value)}
+                        placeholder={isAr ? 'اكتب رسالتك هنا...' : 'Type message...'}
+                        className="flex-1 px-3 py-1.5 rounded-lg border border-[#E8E0D5] bg-white text-xs"
+                      />
+                      <button
+                        onClick={sendChatMessage}
+                        className="px-3 py-1.5 rounded-lg bg-[#6B1D2F] text-white"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={() => {
+                        setSelectedDoc(null);
+                        setAuthModal(true);
+                      }}
+                      className="text-xs text-[#6B1D2F] font-bold underline"
+                    >
+                      {isAr ? 'سجل الدخول لإرسال رسالة' : 'Sign in to send message'}
+                    </button>
+                  )}
+                </div>
+
+                {selectedDoc.report_status !== 'resolved' && (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
+                    <p className="text-xs font-bold text-emerald-900">
+                      {isAr
+                        ? 'تأكيد التسليم الفعلي (أدخل رمز التسليم OTP المكون من 4 أرقام):'
+                        : 'Confirm Physical Handover (Enter 4-digit OTP):'}
+                    </p>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        maxLength={4}
+                        value={otpInput}
+                        onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
+                        placeholder="0000"
+                        className="w-28 px-3 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-mono text-center"
+                      />
+                      <button
+                        onClick={confirmHandoverOTP}
+                        className="px-4 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold"
+                      >
+                        {isAr ? 'تأكيد الاستلام ✓' : 'Confirm Handover ✓'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
-if (repLast4.length !== 4 || !/^\d{4}$/.test(repLast4)) {
-showToast(isAr ? 'يرجى إدخال آخر 4 أرقام صحيحة من الوثيقة' : 'Please enter exact 4 digits');
-return;
-}
-setSubmitting(true);
-const otp = Math.floor(1000 + Math.random() * 9000).toString();
-const payload = {
-status: repStatus,
-doc_type: repType,
-full_name: repName.trim(),
-last4: repLast4.trim(),
-city: repCity,
-doc_date: repDate,
-description: repDesc.trim(),
-security_question: repQuestion.trim(),
-security_answer: repAnswer.trim(),
-image_url: repImage || null,
-report_status: 'open',
-handover_otp: otp,
-reporter_name: user.name,
-reporter_email: user.email,
-};
-try {
-const res = await fetch(SUPABASE_URL + '/rest/v1/documents', {
-method: 'POST',
-headers,
-body: JSON.stringify(payload),
-});
-if (res.ok) {
-await fetchDocs();
-setTab('browse');
-setRepName('');
-setRepLast4('');
-setRepDesc('');
-setRepAnswer('');
-setRepImage('');
-showToast(
-isAr
-? 'تم نشر البلاغ ومزامنته سحابياً بنجاح! جاري فحص المطابقة الذكية...'
-: 'Report published and synced to cloud!'
-);
-}
-} catch (err) {
-console.error(err);
-} finally {
-setSubmitting(false);
-}
-};
-const openDocDetail = async (doc: DocRecord) => {
-setSelectedDoc(doc);
-setAnswerInput('');
-setOtpInput('');
-try {
-const res = await fetch(
-SUPABASE_URL + '/rest/v1/messages?doc_id=eq.' + doc.id + '&order=created_at.asc',
-{ headers }
-);
-if (res.ok) {
-setMessages(await res.json());
-}
-} catch (err) {
-console.error(err);
-}
-};
-const verifySecurityAnswer = () => {
-if (!selectedDoc) return;
-const expected = selectedDoc.security_answer.trim().toLowerCase();
-const given = answerInput.trim().toLowerCase();
-if (given === expected || given.includes(expected) || expected.includes(given)) {
-setUnlockedIds((prev) => [...prev, selectedDoc.id]);
-showToast(isAr ? 'إجابة صحيحة! تم فتح المحادثة الآمنة' : 'Verified! Secure chat unlocked');
-} else {
-showToast(isAr ? 'إجابة غير مطابقة للسجل، حاول مرة أخرى' : 'Incorrect answer, try again');
-}
-};
-const sendChatMessage = async () => {
-if (!selectedDoc || !user || !chatInput.trim()) return;
-const msgPayload = {
-doc_id: selectedDoc.id,
-sender_name: user.name,
-sender_email: user.email,
-text: chatInput.trim(),
-};
-const res = await fetch(SUPABASE_URL + '/rest/v1/messages', {
-method: 'POST',
-headers,
-body: JSON.stringify(msgPayload),
-});
-if (res.ok) {
-const saved = await res.json();
-setMessages((prev) => [...prev, ...saved]);
-setChatInput('');
-}
-};
-const confirmHandoverOTP = async () => {
-if (!selectedDoc) return;
-if (otpInput.trim() === selectedDoc.handover_otp) {
-await fetch(SUPABASE_URL + '/rest/v1/documents?id=eq.' + selectedDoc.id, {
-method: 'PATCH',
-headers,
-body: JSON.stringify({ report_status: 'resolved' }),
-});
-await fetchDocs();
-setSelectedDoc({ ...selectedDoc, report_status: 'resolved' });
-showToast(
-isAr
-? 'تم تأكيد تسليم الوثيقة بنجاح وتحديث الحالة إلى مسترجعة!'
-: 'Handover verified! Status updated to Resolved.'
-);
-} else {
-showToast(isAr ? 'رمز التسليم (OTP) غير صحيح' : 'Invalid Handover OTP');
-}
-};
-const deleteDocument = async (id: string) => {
-await fetch(SUPABASE_URL + '/rest/v1/documents?id=eq.' + id, {
-method: 'DELETE',
-headers,
-});
-await fetchDocs();
-showToast(isAr ? 'تم حذف البلاغ بنجاح' : 'Record deleted');
-};
-const getDocLabel = (typeId: string) => {
-const found = DOC_TYPES.find((t) => t.id === typeId);
-return found ? (isAr ? found.ar : found.en) : typeId;
-};
-return (
 
-{toast && (
-
-
-{toast}
-
-)}
-<div
-onClick={() => setTab('browse')}
-className="flex items-center gap-2.5 cursor-pointer"
->
-
-
-
-
-
-{isAr ? 'نظام المفقودات والوثائق الذكي' : 'Smart Lost & Found System'}
-{isAr ? 'حماية خصوصية مدعومة بالذكاء الاصطناعي' : 'AI-Protected Document Recovery'}
-<button
-onClick={() => setLang(isAr ? 'en' : 'ar')}
-className="px-3 py-1.5 rounded-lg border border-[#E8E0D5] bg-[#FAF7F2] hover:bg-[#6B1D2F] hover:text-white text-xs font-semibold flex items-center gap-1.5 transition"
->
-
-{isAr ? 'EN' : 'عربي'}
-<button
-onClick={() => setNotifOpen(!notifOpen)}
-aria-label="Notifications"
-className="p-2 rounded-lg border border-[#E8E0D5] bg-[#FAF7F2] hover:bg-[#E8E0D5]/50 relative"
->
-
-{smartMatches.length > 0 && (
-
-{smartMatches.length}
-
-)}
-{notifOpen && (
-
-
-
-{isAr ? 'تنبيهات المطابقة الذكية' : 'Smart Match Alerts'}
-
-<button onClick={() => setNotifOpen(false)}>
-
-
-
-{smartMatches.length === 0 ? (
-{isAr ? 'لا توجد مطابقات جديدة حالياً' : 'No new matches yet'}
-) : (
-
-{smartMatches.map((m, idx) => (
-<div
-key={idx}
-onClick={() => {
-setNotifOpen(false);
-openDocDetail(m.found);
-}}
-className="p-2.5 rounded-xl bg-[#FAF7F2] border border-[#C59B27]/40 cursor-pointer hover:bg-[#C59B27]/10"
->
-
-{getDocLabel(m.found.doc_type)}
-{isAr ? 'تطابق ' + m.score + '%' : m.score + '% Match'}
-{formatPublicName(m.found.full_name)} • ****{m.found.last4} ({m.found.city})
-))}
-
-)}
-
-)}
-{user ? (
-
-
-{user.name}
-
-<button
-onClick={logout}
-title={isAr ? 'تسجيل الخروج' : 'Logout'}
-className="p-2 rounded-lg border border-[#E8E0D5] text-[#6B1D2F] hover:bg-red-50"
->
-
-
-
-) : (
-<button
-onClick={() => setAuthModal(true)}
-className="px-3.5 py-1.5 rounded-lg bg-[#6B1D2F] text-white text-xs font-semibold hover:bg-[#521423] transition"
->
-{isAr ? 'تسجيل الدخول' : 'Sign In'}
-
-)}
-
-<button
-onClick={() => setTab('browse')}
-className={
-'px-4 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition ' +
-(tab === 'browse' ? 'bg-[#6B1D2F] text-white' : 'bg-[#FAF7F2] text-[#2D0A12] border border-[#E8E0D5]')
-}
->
-
-{isAr ? 'استعراض البلاغات' : 'Browse Reports'}
-
-<button
-onClick={() => setTab('report')}
-className={
-'px-4 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition ' +
-(tab === 'report' ? 'bg-[#6B1D2F] text-white' : 'bg-[#FAF7F2] text-[#2D0A12] border border-[#E8E0D5]')
-}
->
-
-{isAr ? 'تقديم بلاغ جديد' : 'Submit Report'}
-
-<button
-onClick={() => setTab('admin')}
-className={
-'px-4 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition ' +
-(tab === 'admin' ? 'bg-[#6B1D2F] text-white' : 'bg-[#FAF7F2] text-[#2D0A12] border border-[#E8E0D5]')
-}
->
-
-{isAr ? 'لوحة الإدارة والإحصائيات' : 'Admin Dashboard'}
-
-
-{tab === 'browse' && (
-
-{smartMatches.length > 0 && (
-
-
-
-
-
-
-
-{isAr
-? 'تم اكتشاف ' + smartMatches.length + ' تطابق ذكي بين البلاغات المفقودة والمعثور عليها!'
-: smartMatches.length + ' High-Confidence Smart Match(es) Detected!'}
-{isAr
-? 'اضغط على أي بلاغ متطابق للإجابة على سؤال إثبات الملكية وبدء الاستلام.'
-: 'Click a matched document to verify ownership and initiate handover.'}
-<button
-onClick={() => openDocDetail(smartMatches[0].found)}
-className="px-4 py-2 rounded-xl bg-[#C59B27] text-[#2D0A12] font-bold text-xs whitespace-nowrap hover:opacity-95"
->
-{isAr ? 'عرض التطابق الآن' : 'View Match Now'}
-
-
-)}
-<input
-type="text"
-value={search}
-onChange={(e) => setSearch(e.target.value)}
-placeholder={isAr ? 'ابحث بالاسم، المدينة، أو آخر 4 أرقام...' : 'Search name, city, or last 4 digits...'}
-className="w-full ps-9 pe-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs focus:outline-none focus:border-[#6B1D2F]"
-/>
-<select
-value={filterStatus}
-onChange={(e) => setFilterStatus(e.target.value as 'all' | 'lost' | 'found')}
-className="px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
->
-{isAr ? 'جميع الحالات (مفقود / موجود)' : 'All Statuses'}
-{isAr ? 'وثائق مفقودة' : 'Lost Documents'}
-{isAr ? 'وثائق معثور عليها' : 'Found Documents'}
-<select
-value={filterType}
-onChange={(e) => setFilterType(e.target.value)}
-className="px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
->
-{isAr ? 'جميع أنواع الوثائق (8 أنواع)' : 'All Document Types'}
-{DOC_TYPES.map((t) => (
-
-{isAr ? t.ar : t.en}
-
-))}
-<select
-value={filterCity}
-onChange={(e) => setFilterCity(e.target.value)}
-className="px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
->
-{isAr ? 'جميع المدن' : 'All Cities'}
-{CITIES.map((c) => (
-
-{c}
-
-))}
-
-{loading ? (
-
-{isAr ? 'جاري تحميل البلاغات من قاعدة البيانات السحابية...' : 'Loading records...'}
-
-) : filteredDocs.length === 0 ? (
-
-{isAr ? 'لا توجد بلاغات مطابقة لبحثك حالياً.' : 'No matching documents found.'}
-) : (
-
-{filteredDocs.map((doc) => {
-const hasMatch = smartMatches.some(
-(m) => m.lost.id === doc.id || m.found.id === doc.id
-);
-return (
-
-
-{doc.image_url ? (
-
-) : (
-
-
-
-{isAr ? 'بلاغ نصي محمي البيانات' : 'Privacy-Protected Record'}
-
-
-)}
-<span
-className={
-'absolute top-3 start-3 px-2.5 py-1 rounded-full text-[11px] font-bold shadow-sm ' +
-(doc.report_status === 'resolved'
-? 'bg-emerald-700 text-white'
-: doc.status === 'lost'
-? 'bg-[#6B1D2F] text-white'
-: 'bg-[#C59B27] text-[#2D0A12]')
-}
->
-{doc.report_status === 'resolved'
-? isAr
-? 'تم الاسترجاع ✓'
-: 'Resolved ✓'
-: doc.status === 'lost'
-? isAr
-? 'مفقود'
-: 'Lost'
-: isAr
-? 'معثور عليه'
-: 'Found'}
-{hasMatch && doc.report_status !== 'resolved' && (
-
-
-{isAr ? 'تطابق ذكي' : 'Smart Match'}
-
-)}
-{getDocLabel(doc.doc_type)}
-
-
-****{doc.last4}
-
-{formatPublicName(doc.full_name)}
-{doc.city}
-
-
-
-{doc.doc_date}
-
-<button
-onClick={() => openDocDetail(doc)}
-className="w-full mt-2 py-2.5 rounded-xl bg-[#6B1D2F] text-white text-xs font-bold hover:bg-[#521423] transition"
->
-{isAr ? 'التفاصيل وإثبات الملكية' : 'Details & Claim Verification'}
-
-
-
-);
-})}
-
-)}
-
-)}
-{tab === 'report' && (
-
-
-
-{isAr ? 'تقديم بلاغ وثيقة مفقودة أو معثور عليها' : 'Report Lost or Found Document'}
-{isAr
-? 'يقوم نظام الذكاء الاصطناعي تلقائياً وإجبارياً بتمويه الصورة الشخصية والأرقام الحساسة قبل نشر البلاغ.'
-: 'Our AI Privacy Shield automatically redacts portraits and sensitive numbers prior to upload.'}
-<button
-type="button"
-onClick={() => setRepStatus('lost')}
-className={
-'py-2.5 rounded-xl text-xs font-bold border transition ' +
-(repStatus === 'lost'
-? 'bg-[#6B1D2F] text-white border-[#6B1D2F]'
-: 'bg-[#FAF7F2] text-[#2D0A12] border-[#E8E0D5]')
-}
->
-{isAr ? 'أبحث عن وثيقتي (مفقود)' : 'I Lost a Document'}
-
-<button
-type="button"
-onClick={() => setRepStatus('found')}
-className={
-'py-2.5 rounded-xl text-xs font-bold border transition ' +
-(repStatus === 'found'
-? 'bg-[#C59B27] text-[#2D0A12] border-[#C59B27]'
-: 'bg-[#FAF7F2] text-[#2D0A12] border-[#E8E0D5]')
-}
->
-{isAr ? 'عثرت على وثيقة (موجود)' : 'I Found a Document'}
-
-{isAr ? 'نوع الوثيقة الرسمية' : 'Document Type'}
-<select
-value={repType}
-onChange={(e) => setRepType(e.target.value)}
-className="w-full px-3 py-2.5 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
->
-{DOC_TYPES.map((t) => (
-
-{isAr ? t.ar : t.en}
-
-))}
-
-{isAr ? 'المدينة / المنطقة' : 'City / Area'}
-<select
-value={repCity}
-onChange={(e) => setRepCity(e.target.value)}
-className="w-full px-3 py-2.5 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
->
-{CITIES.map((c) => (
-
-{c}
-
-))}
-
-
-{isAr ? 'اسم صاحب الوثيقة (يظهر الاسم الأول والأخير فقط)' : 'Document Holder Name'}
-<input
-type="text"
-required
-value={repName}
-onChange={(e) => setRepName(e.target.value)}
-placeholder={isAr ? 'مثال: ريم أحمد محمود' : 'e.g. Reem Ahmed'}
-className="w-full px-3 py-2.5 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
-/>
-{isAr ? 'آخر 4 أرقام من رقم الوثيقة' : 'Last 4 Digits of Document'}
-<input
-type="text"
-required
-maxLength={4}
-pattern="\d{4}"
-value={repLast4}
-onChange={(e) => setRepLast4(e.target.value.replace(/\D/g, ''))}
-placeholder="1742"
-className="w-full px-3 py-2.5 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs font-mono"
-/>
-
-{isAr ? 'تاريخ الفقدان أو العثور' : 'Date Lost / Found'}
-<input
-type="date"
-required
-value={repDate}
-onChange={(e) => setRepDate(e.target.value)}
-className="w-full px-3 py-2.5 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
-/>
-{isAr
-? 'صورة الوثيقة (تمويه تلقائي إجباري بالذكاء الاصطناعي)'
-: 'Document Photo (Mandatory AI Auto-Redaction)'}
-
-
-
-{isRedacting && (
-{isAr ? 'جاري تحليل الوثيقة وتمويه البيانات الحساسة...' : 'AI Redacting sensitive fields...'}
-)}
-{repImage && (
-
-{isAr
-? 'تم إخفاء الصورة الشخصية والأرقام الحساسة تلقائياً ولا يمكن كشفها'
-: 'Portrait and ID numbers automatically masked and locked'}
-)}
-{isAr
-? 'سؤال إثبات الملكية (يُطرح على صاحب الوثيقة للتأكد أنه المالك الحقيقي قبل فتح المحادثة)'
-: 'Ownership Verification Question (Asked to claimant before unlocking chat)'}
-<select
-value={repQuestion}
-onChange={(e) => setRepQuestion(e.target.value)}
-className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-white text-xs"
->
-{SECURITY_PRESETS_AR.map((q, i) => (
-
-{q}
-
-))}
-{isAr ? 'الإجابة الصحيحة (تُحفظ بسرية للتحقق)' : 'Expected Secret Answer'}
-<input
-type="text"
-required
-value={repAnswer}
-onChange={(e) => setRepAnswer(e.target.value)}
-placeholder={isAr ? 'اكتب الإجابة المدونة في الوثيقة...' : 'Enter exact verification answer...'}
-className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-white text-xs"
-/>
-{submitting
-? isAr
-? 'جاري الحفظ والمزامنة...'
-: 'Publishing...'
-: isAr
-? 'نشر البلاغ المحمي الآن'
-: 'Publish Protected Report'}
-
-
-)}
-{tab === 'admin' && (
-
-{user?.role !== 'admin' ? (
-
-
-
-{isAr ? 'لوحة تحكم مدير النظام' : 'Administrator Governance Panel'}
-{isAr
-? 'هذا القسم مخصص لمشرفي النظام لمراقبة الإحصائيات وإدارة البلاغات.'
-: 'Restricted to administrators for system analytics and moderation.'}
-{isAr ? 'الدخول كمدير النظام' : 'Sign In as Administrator'}
-
-
-) : (
-<>
-
-
-{isAr ? 'إجمالي البلاغات' : 'Total Reports'}
-{docs.length}
-{isAr ? 'وثائق مفقودة' : 'Lost Cases'}
-{docs.filter((d) => d.status === 'lost').length}
-{isAr ? 'وثائق معثور عليها' : 'Found Cases'}
-{docs.filter((d) => d.status === 'found').length}
-{isAr ? 'تم استرجاعها بنجاح' : 'Resolved'}
-{docs.filter((d) => d.report_status === 'resolved').length}
-{isAr ? 'إدارة ومراجعة البلاغات السحابية' : 'Cloud Records Moderation'}
-
-
-{docs.map((d) => (
-
-
-{formatPublicName(d.full_name)}{' '}
-
-({getDocLabel(d.doc_type)} • ****{d.last4} • {d.city})
-
-
-<button
-onClick={() => deleteDocument(d.id)}
-className="p-2 rounded-lg text-red-600 hover:bg-red-50"
-title="Delete"
->
-
-
-
-))}
-
-
-</>
-)}
-
-)}
-{isAr
-? 'نظام المفقودات والوثائق الذكي © 2026 — جميع الحقوق محفوظة'
-: 'Smart Lost & Found System © 2026 — All Rights Reserved'}
-{authModal && (
-
-
-
-
-{authMode === 'signup'
-? isAr
-? 'إنشاء حساب جديد'
-: 'Create New Account'
-: isAr
-? 'تسجيل الدخول'
-: 'Sign In'}
-
-<button onClick={() => setAuthModal(false)}>
-
-
-{authMode === 'signup' && (
-{isAr ? 'الاسم الكامل' : 'Full Name'}
-<input
-type="text"
-required
-value={authName}
-onChange={(e) => setAuthName(e.target.value)}
-placeholder={isAr ? 'مثال: ريم أحمد' : 'e.g. Reem Ahmed'}
-className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
-/>
-
-)}
-{isAr ? 'البريد الإلكتروني' : 'Email Address'}
-<input
-type="email"
-required
-value={authEmail}
-onChange={(e) => setAuthEmail(e.target.value)}
-placeholder="user@example.com"
-className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
-/>
-{authMode === 'signup'
-? isAr
-? 'تسجيل الحساب والدخول'
-: 'Register & Continue'
-: isAr
-? 'دخول'
-: 'Login'}
-
-<button
-type="button"
-onClick={() => setAuthMode(authMode === 'signup' ? 'login' : 'signup')}
-className="text-[#6B1D2F] font-semibold underline"
->
-{authMode === 'signup'
-? isAr
-? 'لديك حساب؟ سجل الدخول'
-: 'Already have an account?'
-: isAr
-? 'إنشاء حساب جديد'
-: 'Create an account'}
-{isAr ? 'دخول المدير' : 'Admin Access'}
-
-
-
-
-)}
-{selectedDoc && (
-
-
-
-
-
-{getDocLabel(selectedDoc.doc_type)} • ****{selectedDoc.last4}
-
-{formatPublicName(selectedDoc.full_name)}
-
-<button onClick={() => setSelectedDoc(null)}>
-
-
-{selectedDoc.image_url && (
-
-)}
-{isAr ? 'المدينة:' : 'City:'}{' '}
-{selectedDoc.city}
-
-
-{isAr ? 'التاريخ:' : 'Date:'}{' '}
-{selectedDoc.doc_date}
-
-{user?.email === selectedDoc.reporter_email && selectedDoc.report_status !== 'resolved' && (
-
-
-{isAr ? 'رمز التسليم السري الخاص بك (OTP):' : 'Your Secret Handover OTP:'}
-
-
-{selectedDoc.handover_otp}
-
-
-)}
-{!unlockedIds.includes(selectedDoc.id) && user?.email !== selectedDoc.reporter_email ? (
-
-
-
-{isAr ? 'إثبات الملكية مطلوب لفتح المحادثة:' : 'Ownership Verification Required:'}
-{selectedDoc.security_question}
-<input
-type="text"
-value={answerInput}
-onChange={(e) => setAnswerInput(e.target.value)}
-placeholder={isAr ? 'اكتب الإجابة هنا...' : 'Enter answer...'}
-className="flex-1 px-3 py-2 rounded-xl border border-[#E8E0D5] bg-white text-xs"
-/>
-
-{isAr ? 'تحقق' : 'Verify'}
-
-
-
-) : (
-
-
-
-{isAr ? 'المحادثة الداخلية الآمنة (دون كشف أرقام الهواتف)' : 'Secure In-Platform Chat'}
-
-
-{messages.length === 0 ? (
-{isAr ? 'ابدأ المحادثة لتنسيق مكان التسليم الآمن' : 'Start chatting to arrange handover'}
-) : (
-messages.map((m) => (
-
-{m.sender_name}: 
-{m.text}
-
-))
-)}
-
-{user ? (
-
-<input
-type="text"
-value={chatInput}
-onChange={(e) => setChatInput(e.target.value)}
-placeholder={isAr ? 'اكتب رسالتك هنا...' : 'Type message...'}
-className="flex-1 px-3 py-1.5 rounded-lg border border-[#E8E0D5] bg-white text-xs"
-/>
-
-
-
-
-) : (
-<button
-onClick={() => {
-setSelectedDoc(null);
-setAuthModal(true);
-}}
-className="text-xs text-[#6B1D2F] font-bold underline"
->
-{isAr ? 'سجل الدخول لإرسال رسالة' : 'Sign in to send message'}
-
-)}
-{selectedDoc.report_status !== 'resolved' && (
-{isAr
-? 'تأكيد التسليم الفعلي (أدخل رمز التسليم OTP المكون من 4 أرقام):'
-: 'Confirm Physical Handover (Enter 4-digit OTP):'}
-<input
-type="text"
-maxLength={4}
-value={otpInput}
-onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
-placeholder="0000"
-className="w-28 px-3 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-mono text-center"
-/>
-
-{isAr ? 'تأكيد الاستلام ✓' : 'Confirm Handover ✓'}
-
-
-
-)}
-
-)}
-
-
-)}
-
-);
-}
 export default App;
