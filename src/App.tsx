@@ -2,11 +2,12 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
   Search, PlusCircle, Bell, ShieldCheck, CheckCircle2, Lock, Send,
   LogOut, LayoutDashboard, Globe, FileText, Trash2, KeyRound,
-  Sparkles, X, EyeOff, Calendar, MapPin, Hash, BadgeCheck, ShieldAlert
+  Sparkles, X, EyeOff, Calendar, MapPin, BadgeCheck, ShieldAlert,
+  Eraser, RotateCcw, Eye
 } from 'lucide-react';
 
 // ============================================================================
-// 1. CLOUD DATABASE CONFIGURATION (SUPABASE REST API)
+// 1. إعداد الاتصال بقاعدة البيانات السحابية (SUPABASE REST API)
 // ============================================================================
 const SUPABASE_URL = 'https://' + 'nzobochcfrcupoutrril' + '.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_koae020lYg5Wn0gVkttPsg_j-SZGgBE';
@@ -19,7 +20,7 @@ const headers = {
 };
 
 // ============================================================================
-// 2. DATA MODELS & DOCUMENT CATEGORIES (8 OFFICIAL TYPES)
+// 2. نماذج البيانات وأنواع الوثائق والأسئلة المقترحة حسب نوع الوثيقة
 // ============================================================================
 interface DocRecord {
   id: string;
@@ -55,6 +56,15 @@ interface AppUser {
   role: 'user' | 'admin';
 }
 
+interface ClaimPayload {
+  questions: string[];
+  claimant_email?: string;
+  claimant_name?: string;
+  chosen_question?: string;
+  claimant_answer?: string;
+  decision?: 'pending' | 'accepted' | 'rejected';
+}
+
 const DOC_TYPES = [
   { id: 'Passport', ar: 'جواز سفر', en: 'Passport' },
   { id: 'National ID', ar: 'بطاقة رقم قومي / هوية', en: 'National ID Card' },
@@ -68,19 +78,48 @@ const DOC_TYPES = [
 
 const CITIES = ['القاهرة', 'الجيزة', 'الإسكندرية', 'المنصورة', 'الرياض', 'جدة', 'دبي', 'أخرى'];
 
-const SECURITY_PRESETS_AR = [
-  'ما هو تاريخ الميلاد المدون في الوثيقة؟',
-  'ما هي المحافظة أو الحي المدون بالداخل؟',
-  'ما هو اسم الكلية أو جهة الإصدار المدونة؟',
-  'ما هي فصيلة الدم أو علامة مميزة بالوثيقة؟',
-];
+// قائمة أسئلة مقترحة تلقائياً حسب نوع الوثيقة (يختار منها المُبلِّغ دون كتابة الإجابة)
+const QUESTIONS_BY_DOC_TYPE: Record<string, string[]> = {
+  Passport: [
+    'ما هو تاريخ الميلاد المدون في جواز السفر؟',
+    'ما هو مكان الميلاد / المحافظة المدونة؟',
+    'ما هو تاريخ انتهاء جواز السفر؟',
+    'ما هي جهة الإصدار المدونة؟',
+  ],
+  'National ID': [
+    'ما هو تاريخ الميلاد المدون في البطاقة؟',
+    'ما هو الحي أو الشارع المدون في العنوان؟',
+    'ما هي المهنة أو الكلية المدونة في البطاقة؟',
+    'ما هو تاريخ انتهاء البطاقة؟',
+  ],
+  'Student Card': [
+    'ما هو الرقم الجامعي كاملاً؟',
+    'ما هو اسم الكلية والتخصص؟',
+    'ما هي السنة الدراسية أو الفرقة المدونة؟',
+    'ما هو اسم الجامعة المدون؟',
+  ],
+  'Driving License': [
+    'ما هي فصيلة الدم المدونة في الرخصة؟',
+    'ما هي وحدة المرور الصادرة منها الرخصة؟',
+    'ما هو تاريخ انتهاء الرخصة؟',
+    'ما هو نوع الرخصة (خاصة / مهنية)؟',
+  ],
+  default: [
+    'ما هو تاريخ الميلاد أو الإصدار المدون بالوثيقة؟',
+    'ما هي الجهة أو الفرع الصادرة منه الوثيقة؟',
+    'ما هو الرقم الكامل أو الرمز المميز بالداخل؟',
+    'اذكر علامة مميزة موجودة على الوثيقة؟',
+  ],
+};
 
+// دالة إخفاء الأسماء الوسطى وإظهار الاسم الأول واسم العائلة فقط
 function formatPublicName(fullName: string): string {
   const parts = fullName.trim().split(/\s+/);
   if (parts.length <= 2) return fullName.trim();
   return parts[0] + ' ' + parts[parts.length - 1];
 }
 
+// خوارزمية المطابقة الذكية الموزونة (40% نوع + 30% اسم + 20% مدينة + 10% أرقام)
 function computeMatchScore(a: DocRecord, b: DocRecord): number {
   if (a.id === b.id || a.status === b.status) return 0;
   let score = 0;
@@ -93,16 +132,33 @@ function computeMatchScore(a: DocRecord, b: DocRecord): number {
   if (a.last4.trim() === b.last4.trim() && a.last4.length === 4) score += 10;
   return score;
 }
+
+// دالة تحليل هيكل الأسئلة والمطالبات المخزنة في قاعدة البيانات
+function parseClaimData(doc: DocRecord): ClaimPayload {
+  try {
+    const parsed = JSON.parse(doc.security_question || '{}');
+    if (Array.isArray(parsed.questions)) {
+      return {
+        questions: parsed.questions,
+        claimant_email: parsed.claimant_email,
+        claimant_name: parsed.claimant_name,
+        chosen_question: parsed.chosen_question,
+        claimant_answer: doc.security_answer || '',
+        decision: parsed.decision || 'pending',
+      };
+    }
+  } catch {}
+  return {
+    questions: doc.security_question ? [doc.security_question] : QUESTIONS_BY_DOC_TYPE.default,
+    claimant_answer: doc.security_answer || '',
+    decision: 'pending',
+  };
+}
 // ============================================================================
-// 3. REAL AI VISION (FACE DETECTOR) + ARABIC/ENGLISH OCR AUTO-FILL & BLUR
+// 3. محرك الذكاء الاصطناعي لقراءة النص بدقة (Enhanced OCR) بدون تشويه عشوائي
 // ============================================================================
-async function processDocumentWithAI(
-  file: File,
-  holderName: string
-): Promise<{
-  dataUrl: string;
-  detectedCount: number;
-  extractedName: string;
+async function analyzeDocumentWithOCR(file: File): Promise<{
+  cleanDataUrl: string;
   extractedLast4: string;
   extractedType: string;
   ocrDone: boolean;
@@ -113,31 +169,16 @@ async function processDocumentWithAI(
       const img = new Image();
       img.onload = async () => {
         const canvas = document.createElement('canvas');
-        const maxW = 800;
+        const maxW = 850;
         const scale = Math.min(1, maxW / img.width);
         canvas.width = Math.round(img.width * scale);
         canvas.height = Math.round(img.height * scale);
         const ctx = canvas.getContext('2d')!;
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-        const w = canvas.width;
-        const h = canvas.height;
-        let detectedCount = 0;
-        let extractedName = '';
         let extractedLast4 = '';
         let extractedType = '';
         let ocrDone = false;
-
-        const applyHeavyBlur = (x: number, y: number, bw: number, bh: number) => {
-          const rx = Math.max(0, x - 4);
-          const ry = Math.max(0, y - 4);
-          const rw = Math.min(w - rx, bw + 8);
-          const rh = Math.min(h - ry, bh + 8);
-          if (rw <= 2 || rh <= 2) return;
-          ctx.fillStyle = 'rgba(60, 28, 38, 0.96)';
-          ctx.fillRect(rx, ry, rw, rh);
-          detectedCount++;
-        };
 
         try {
           if (!(window as any).Tesseract) {
@@ -150,73 +191,46 @@ async function processDocumentWithAI(
             });
           }
           if ((window as any).Tesseract) {
-            const ow = 1600;
+            const ow = 1800;
             const oc = document.createElement('canvas');
             oc.width = ow;
             oc.height = Math.round((img.height / img.width) * ow);
             const octx = oc.getContext('2d')!;
-            octx.filter = 'grayscale(1) contrast(1.5)';
+            octx.filter = 'grayscale(1) contrast(1.8) brightness(1.05)';
             octx.drawImage(img, 0, 0, oc.width, oc.height);
+
+            const imgData = octx.getImageData(0, 0, oc.width, oc.height);
+            const data = imgData.data;
+            for (let i = 0; i < data.length; i += 4) {
+              const avg = (data[i] + data[i + 1] + data[i + 2]) / 3;
+              const val = avg > 128 ? 255 : 0;
+              data[i] = data[i + 1] = data[i + 2] = val;
+            }
+            octx.putImageData(imgData, 0, 0);
+
             const result = await (window as any).Tesseract.recognize(oc, 'ara+eng');
             ocrDone = true;
             const fullText: string = result?.data?.text || '';
-            const words = result?.data?.words || [];
-            const k = w / ow;
 
-           if (/جواز|passport/i.test(fullText)) extractedType = 'Passport';
-            else if (/طالب|student|جامعة|كلية|university/i.test(fullText)) extractedType = 'Student Card';
-            else if (/رخصة|قيادة|license|driving/i.test(fullText)) extractedType = 'Driving License';
+            if (/جواز|passport|republic/i.test(fullText)) extractedType = 'Passport';
+            else if (/طالب|student|جامعة|كلية|university|faculty/i.test(fullText)) extractedType = 'Student Card';
+            else if (/رخصة|قيادة|مرور|license|driving|traffic/i.test(fullText)) extractedType = 'Driving License';
+            else if (/بنك|مصرف|visa|mastercard|bank/i.test(fullText)) extractedType = 'Bank Card';
+            else if (/إقامة|تأشيرة|residency|iqama/i.test(fullText)) extractedType = 'Residency / Visa';
+            else if (/تأمين|صحي|insurance|health/i.test(fullText)) extractedType = 'Health Insurance';
             else if (/بطاقة|هوية|قومي|national|identity/i.test(fullText)) extractedType = 'National ID';
 
-
-
-            // Extract clean 4 digits from 6+ digit ID/Passport number
             const latin = fullText.replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d).toString());
             const numMatches = latin.match(/\d[\d\s-]{5,}\d/g);
             if (numMatches && numMatches.length > 0) {
-              extractedLast4 = numMatches[0].replace(/\D/g, '').slice(-4);
+              const longest = numMatches.sort((a, b) => b.length - a.length)[0];
+              extractedLast4 = longest.replace(/\D/g, '').slice(-4);
             }
-
-            // Blur every sensitive word except First Name & Last Name
-            const activeName = (holderName || extractedName).toLowerCase().split(/\s+/).filter(Boolean);
-            const first = activeName[0] || '';
-            const last = activeName.length > 1 ? activeName[activeName.length - 1] : '';
-
-            words.forEach((word: any) => {
-              const wt = (word.text || '').trim();
-              const lower = wt.toLowerCase();
-              const isFirstOrLast =
-                (first && first.length >= 2 && lower.includes(first)) ||
-                (last && last.length >= 2 && lower.includes(last));
-
-              if (!isFirstOrLast && wt.length >= 2) {
-                const { x0, y0, x1, y1 } = word.bbox;
-                applyHeavyBlur(x0 * k, y0 * k, (x1 - x0) * k, (y1 - y0) * k);
-              }
-            });
           }
         } catch {}
 
-        // Guaranteed Portrait & MRZ Privacy Blur
-        if (extractedType === 'Passport') {
-          applyHeavyBlur(w * 0.03, h * 0.08, w * 0.28, h * 0.58);
-          applyHeavyBlur(w * 0.02, h * 0.70, w * 0.96, h * 0.26);
-        } else {
-          applyHeavyBlur(w * 0.03, h * 0.10, w * 0.28, h * 0.56);
-          applyHeavyBlur(w * 0.68, h * 0.10, w * 0.28, h * 0.56);
-        }
-
-        ctx.fillStyle = 'rgba(107, 29, 47, 0.90)';
-        ctx.fillRect(0, h - 20, w, 20);
-        ctx.fillStyle = '#FAF7F2';
-        ctx.font = 'bold 10px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('AI PRIVACY SHIELD: ONLY FIRST & LAST NAME VISIBLE (' + detectedCount + ' PROTECTED)', w / 2, h - 6);
-
         resolve({
-          dataUrl: canvas.toDataURL('image/jpeg', 0.72),
-          detectedCount,
-          extractedName,
+          cleanDataUrl: canvas.toDataURL('image/jpeg', 0.85),
           extractedLast4,
           extractedType,
           ocrDone,
@@ -229,70 +243,174 @@ async function processDocumentWithAI(
 }
 
 // ============================================================================
-// 4. MAIN APPLICATION COMPONENT & STATE MANAGEMENT
+// 4. أداة التمويه الضبابي اليدوي بالفرشاة (Gaussian Blur) + الممحاة (Eraser)
 // ============================================================================
-function ExtraMask({ src, onDone }: { src: string; onDone: (url: string) => void }) {
-  type Pt = { x: number; y: number };
-  const cref = React.useRef<HTMLCanvasElement>(null);
-  const imgRef = React.useRef<HTMLImageElement | null>(null);
-  const startRef = React.useRef<Pt | null>(null);
+function InteractiveBlurEditor({
+  originalSrc,
+  isAr,
+  onUpdate,
+}: {
+  originalSrc: string;
+  isAr: boolean;
+  onUpdate: (finalDataUrl: string, hasBlur: boolean) => void;
+}) {
+  const canvasRef = React.useRef<HTMLCanvasElement>(null);
+  const origImgRef = React.useRef<HTMLImageElement | null>(null);
+  const blurredCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const isDrawingRef = React.useRef(false);
+  const strokeCountRef = React.useRef(0);
+  const [tool, setTool] = useState<'blur' | 'erase'>('blur');
+  const [brushSize, setBrushSize] = useState(28);
 
+  // تجهيز الصورة الأصلية ونسخة مموهة بالكامل بـ Gaussian Blur في الخلفية
   useEffect(() => {
     const im = new Image();
     im.onload = () => {
-      const c = cref.current;
+      const c = canvasRef.current;
       if (!c) return;
       c.width = im.width;
       c.height = im.height;
-      c.getContext('2d')!.drawImage(im, 0, 0);
-      imgRef.current = im;
-    };
-    im.src = src;
-  }, [src]);
+      const ctx = c.getContext('2d')!;
+      ctx.drawImage(im, 0, 0);
+      origImgRef.current = im;
 
-  const pos = (e: React.PointerEvent<HTMLCanvasElement>): Pt => {
-    const c = cref.current!;
-    const r = c.getBoundingClientRect();
-    return { x: ((e.clientX - r.left) * c.width) / r.width, y: ((e.clientY - r.top) * c.height) / r.height };
+      const bc = document.createElement('canvas');
+      bc.width = im.width;
+      bc.height = im.height;
+      const bctx = bc.getContext('2d')!;
+      bctx.filter = 'blur(18px)';
+      bctx.drawImage(im, -10, -10, im.width + 20, im.height + 20);
+      blurredCanvasRef.current = bc;
+
+      strokeCountRef.current = 0;
+      onUpdate(c.toDataURL('image/jpeg', 0.78), false);
+    };
+    im.src = originalSrc;
+  }, [originalSrc]);
+
+  const getCoords = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const c = canvasRef.current!;
+    const rect = c.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) * c.width) / rect.width,
+      y: ((e.clientY - rect.top) * c.height) / rect.height,
+    };
   };
-  const box = (a: Pt, b: Pt) => ({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) });
-  const paint = (a: Pt, b: Pt, alpha: number) => {
-    const c = cref.current!;
+
+  // تطبيق الفرشاة الضبابية الحقيقية أو الممحاة عند السحب بالإصبع أو الماوس
+  const applyBrush = (x: number, y: number) => {
+    const c = canvasRef.current;
+    const orig = origImgRef.current;
+    const blurred = blurredCanvasRef.current;
+    if (!c || !orig || !blurred) return;
     const ctx = c.getContext('2d')!;
-    const r = box(a, b);
-    ctx.drawImage(imgRef.current!, 0, 0);
-    ctx.fillStyle = 'rgba(60, 28, 38, ' + alpha + ')';
-    ctx.fillRect(r.x, r.y, r.w, r.h);
-    return r;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, brushSize, 0, Math.PI * 2);
+    ctx.clip();
+
+    if (tool === 'blur') {
+      ctx.drawImage(blurred, 0, 0);
+      strokeCountRef.current += 1;
+    } else {
+      ctx.drawImage(orig, 0, 0);
+    }
+    ctx.restore();
+  };
+
+  // زر إعادة الضبط لمسح كل التظليل والبدء من جديد
+  const handleReset = () => {
+    const c = canvasRef.current;
+    const orig = origImgRef.current;
+    if (!c || !orig) return;
+    const ctx = c.getContext('2d')!;
+    ctx.drawImage(orig, 0, 0);
+    strokeCountRef.current = 0;
+    onUpdate(c.toDataURL('image/jpeg', 0.78), false);
   };
 
   return (
-    <canvas
-      ref={cref}
-      style={{ touchAction: 'none' }}
-      className="w-full rounded-xl border border-[#6B1D2F]/30 bg-white"
-      onPointerDown={(e) => {
-        e.currentTarget.setPointerCapture(e.pointerId);
-        startRef.current = pos(e);
-      }}
-      onPointerMove={(e) => {
-        if (startRef.current && imgRef.current) paint(startRef.current, pos(e), 0.6);
-      }}
-      onPointerUp={(e) => {
-        const s0 = startRef.current;
-        startRef.current = null;
-        if (!s0 || !imgRef.current) return;
-        const r = paint(s0, pos(e), r0(s0, pos(e)) ? 0.96 : 0);
-        if (r.w >= 6 && r.h >= 6) onDone(cref.current!.toDataURL('image/jpeg', 0.8));
-      }}
-    />
-  );
-  function r0(a: Pt, b: Pt) {
-    const r = box(a, b);
-    return r.w >= 6 && r.h >= 6;
-  }
-}
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-2 rounded-xl border border-[#E8E0D5]">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setTool('blur')}
+            className={
+              'px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition ' +
+              (tool === 'blur' ? 'bg-[#6B1D2F] text-white' : 'bg-[#FAF7F2] text-[#2D0A12] border border-[#E8E0D5]')
+            }
+          >
+            <EyeOff className="w-3.5 h-3.5" />
+            <span>{isAr ? 'فرشاة تمويه ضبابي' : 'Blur Brush'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTool('erase')}
+            className={
+              'px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 transition ' +
+              (tool === 'erase' ? 'bg-[#C59B27] text-[#2D0A12]' : 'bg-[#FAF7F2] text-[#2D0A12] border border-[#E8E0D5]')
+            }
+          >
+            <Eraser className="w-3.5 h-3.5" />
+            <span>{isAr ? 'ممحاة' : 'Eraser'}</span>
+          </button>
+        </div>
 
+        <div className="flex items-center gap-1.5">
+          <select
+            value={brushSize}
+            onChange={(e) => setBrushSize(Number(e.target.value))}
+            className="px-2 py-1 rounded-lg border border-[#E8E0D5] bg-[#FAF7F2] text-[11px] font-bold"
+          >
+            <option value={16}>{isAr ? 'حجم صغير' : 'Small'}</option>
+            <option value={28}>{isAr ? 'حجم متوسط' : 'Medium'}</option>
+            <option value={44}>{isAr ? 'حجم كبير' : 'Large'}</option>
+          </select>
+          <button
+            type="button"
+            onClick={handleReset}
+            className="px-2.5 py-1 rounded-lg bg-red-50 text-red-700 text-[11px] font-bold flex items-center gap-1 hover:bg-red-100"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>{isAr ? 'إعادة ضبط' : 'Reset'}</span>
+          </button>
+        </div>
+      </div>
+
+      <canvas
+        ref={canvasRef}
+        style={{ touchAction: 'none' }}
+        className="w-full rounded-xl border-2 border-[#6B1D2F]/40 bg-white cursor-crosshair shadow-sm"
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          isDrawingRef.current = true;
+          const pt = getCoords(e);
+          applyBrush(pt.x, pt.y);
+        }}
+        onPointerMove={(e) => {
+          if (!isDrawingRef.current) return;
+          const pt = getCoords(e);
+          applyBrush(pt.x, pt.y);
+        }}
+        onPointerUp={() => {
+          if (!isDrawingRef.current) return;
+          isDrawingRef.current = false;
+          if (canvasRef.current) {
+            onUpdate(
+              canvasRef.current.toDataURL('image/jpeg', 0.78),
+              strokeCountRef.current > 3
+            );
+          }
+        }}
+      />
+    </div>
+  );
+}
+// ============================================================================
+// 5. مكون التطبيق الرئيسي وإدارة الحالات (States)
+// ============================================================================
 export function App() {
   const [lang, setLang] = useState<'ar' | 'en'>('ar');
   const [tab, setTab] = useState<'browse' | 'report' | 'admin'>('browse');
@@ -303,13 +421,13 @@ export function App() {
     return saved ? JSON.parse(saved) : null;
   });
 
-  // Search & Filter States
+  // حالات البحث والفلترة في الصفحة الرئيسية
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<'all' | 'lost' | 'found'>('all');
   const [filterType, setFilterType] = useState('all');
   const [filterCity, setFilterCity] = useState('all');
 
-  // Auth (Email + Password), Consent & Privacy Policy Modal States
+  // حالات تسجيل الدخول وإنشاء الحساب وسياسة الخصوصية
   const [authModal, setAuthModal] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('signup');
   const [authName, setAuthName] = useState('');
@@ -318,35 +436,50 @@ export function App() {
   const [authConsent, setAuthConsent] = useState(false);
   const [privacyModal, setPrivacyModal] = useState(false);
 
-  // Notifications, Details & Toast States
+  // حالات التنبيهات ونافذة التفاصيل
   const [notifOpen, setNotifOpen] = useState(false);
   const [selectedDoc, setSelectedDoc] = useState<DocRecord | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Security Question, Chat & OTP States
+  // حالات المطالبة بالوثيقة وموافقة المُبلِّغ والمحادثة ورمز OTP
+  const [chosenClaimQ, setChosenClaimQ] = useState('');
   const [answerInput, setAnswerInput] = useState('');
-  const [unlockedIds, setUnlockedIds] = useState<string[]>([]);
   const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [otpInput, setOtpInput] = useState('');
 
-  // Report Form States (Includes Expiry Date & Explicit Consent)
-  const [repStatus, setRepStatus] = useState<'lost' | 'found'>('lost');
+  // حالات نموذج تقديم البلاغ + التمويه الضبابي الإلزامي + الأسئلة المختارة
+  const [repStatus, setRepStatus] = useState<'lost' | 'found'>('found');
   const [repType, setRepType] = useState('Passport');
   const [repName, setRepName] = useState('');
   const [repLast4, setRepLast4] = useState('');
   const [repCity, setRepCity] = useState('القاهرة');
   const [repDate, setRepDate] = useState(new Date().toISOString().split('T')[0]);
   const [repExpiry, setRepExpiry] = useState('');
-  const [repQuestion, setRepQuestion] = useState(SECURITY_PRESETS_AR[0]);
-  const [repAnswer, setRepAnswer] = useState('');
+  const [selectedQuestions, setSelectedQuestions] = useState<string[]>([
+    QUESTIONS_BY_DOC_TYPE.Passport[0],
+    QUESTIONS_BY_DOC_TYPE.Passport[1],
+  ]);
+  const [rawImage, setRawImage] = useState<string>('');
   const [repImage, setRepImage] = useState<string>('');
+  const [hasUserBlurred, setHasUserBlurred] = useState<boolean>(false);
   const [repConsent, setRepConsent] = useState(false);
   const [isRedacting, setIsRedacting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  // حالات لوحة تحكم المدير المطورة (الفلاتر ومعاينة الصور)
+  const [adminFilter, setAdminFilter] = useState<'all' | 'unverified' | 'pending_claim' | 'resolved'>('all');
+  const [adminPreviewImg, setAdminPreviewImg] = useState<string | null>(null);
+
   const isAr = lang === 'ar';
 
+  // تحديث الأسئلة المقترحة تلقائياً عند تغيير نوع الوثيقة
+  useEffect(() => {
+    const list = QUESTIONS_BY_DOC_TYPE[repType] || QUESTIONS_BY_DOC_TYPE.default;
+    setSelectedQuestions([list[0], list[1]]);
+  }, [repType]);
+
+  // ضبط اتجاه الصفحة (RTL للعربية و LTR للإنجليزية)
   useEffect(() => {
     document.documentElement.dir = isAr ? 'rtl' : 'ltr';
     document.documentElement.lang = lang;
@@ -357,14 +490,21 @@ export function App() {
     setTimeout(() => setToast(null), 4000);
   };
 
-  // Sync documents from Supabase Cloud
+  // جلب البلاغات من قاعدة بيانات Supabase السحابية
   const fetchDocs = async () => {
     try {
       setLoading(true);
       const res = await fetch(SUPABASE_URL + '/rest/v1/documents?select=*&order=created_at.desc', {
         headers,
       });
-      if (res.ok) setDocs(await res.json());
+      if (res.ok) {
+        const data = await res.json();
+        setDocs(data);
+        if (selectedDoc) {
+          const updated = data.find((d: DocRecord) => d.id === selectedDoc.id);
+          if (updated) setSelectedDoc(updated);
+        }
+      }
     } catch (err) {
       console.error('Fetch error:', err);
     } finally {
@@ -375,18 +515,22 @@ export function App() {
   useEffect(() => {
     fetchDocs();
   }, []);
-  
+
+  // تحديث رسائل المحادثة لحظياً كل 3 ثوانٍ
   useEffect(() => {
     if (!selectedDoc) return;
     const timer = setInterval(async () => {
-      const res = await fetch(SUPABASE_URL + '/rest/v1/messages?doc_id=eq.' + selectedDoc.id + '&order=created_at.asc', { headers });
+      const res = await fetch(
+        SUPABASE_URL + '/rest/v1/messages?doc_id=eq.' + selectedDoc.id + '&order=created_at.asc',
+        { headers }
+      );
       if (res.ok) setMessages(await res.json());
     }, 3000);
     return () => clearInterval(timer);
   }, [selectedDoc]);
 
-  // Compute Smart Matches across active reports
-     const smartMatches = useMemo(() => {
+    // حساب التطابقات الذكية بنسبة 85% فأكثر بين المفقود والموجود
+  const smartMatches = useMemo(() => {
     if (!user) return [];
     const pairs: { lost: DocRecord; found: DocRecord; score: number }[] = [];
     const lostList = docs.filter((d) => d.status === 'lost' && d.report_status !== 'resolved');
@@ -401,7 +545,7 @@ export function App() {
     return pairs;
   }, [docs, user]);
 
-  // Multi-criteria search & filter
+  // فلترة البلاغات المعروضة في الصفحة الرئيسية
   const filteredDocs = useMemo(() => {
     return docs.filter((d) => {
       if (filterStatus !== 'all' && d.status !== filterStatus) return false;
@@ -420,16 +564,11 @@ export function App() {
     });
   }, [docs, filterStatus, filterType, filterCity, search]);
 
-
-    // User Sign Up & Login with Password & Explicit Privacy Consent (FR-01, FR-02, 3.8.3)
+  // تسجيل الدخول وإنشاء الحساب مع الموافقة الصريحة على الخصوصية
   const handleAuthSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!authEmail.trim() || authPass.length < 4) {
-      showToast(
-        isAr
-          ? 'يرجى إدخال البريد وكلمة مرور لا تقل عن 4 أحرف'
-          : 'Enter email and password (min 4 chars)'
-      );
+      showToast(isAr ? 'يرجى إدخال البريد وكلمة مرور لا تقل عن 4 أحرف' : 'Enter email and password (min 4 chars)');
       return;
     }
     if (authMode === 'signup' && !authConsent) {
@@ -437,11 +576,7 @@ export function App() {
       return;
     }
     const finalName = authName.trim() || authEmail.split('@')[0];
-    const newUser: AppUser = {
-      name: finalName,
-      email: authEmail.trim().toLowerCase(),
-      role: 'user',
-    };
+    const newUser: AppUser = { name: finalName, email: authEmail.trim().toLowerCase(), role: 'user' };
     setUser(newUser);
     localStorage.setItem('slf_user', JSON.stringify(newUser));
     setAuthModal(false);
@@ -455,51 +590,51 @@ export function App() {
     setTab('browse');
   };
 
-  // AI Image Upload: Auto-Fill Name/Last4 + Gaussian Blur Redaction
+  // دالة رفع الصورة: تقرأ البيانات بالذكاء الاصطناعي (OCR) وتفتح أداة التمويه الضبابي اليدوي
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!repName.trim()) {
-      showToast(isAr ? 'اكتب اسم صاحب الوثيقة أولاً ثم ارفع الصورة' : 'Type the holder name first, then upload the photo');
-      e.target.value = '';
-      return;
-    }
     if (file.size > 6 * 1024 * 1024) {
       showToast(isAr ? 'حجم الصورة كبير جداً (الحد الأقصى 6 ميجا)' : 'Image too large (max 6MB)');
       return;
     }
     setIsRedacting(true);
-        const result = await processDocumentWithAI(file, repName);
-    setRepImage(result.dataUrl);
-    if (result.extractedName) setRepName(result.extractedName);
+    const result = await analyzeDocumentWithOCR(file);
+    setRawImage(result.cleanDataUrl);
+    setRepImage(result.cleanDataUrl);
+    setHasUserBlurred(false);
     if (result.extractedLast4) setRepLast4(result.extractedLast4);
     if (result.extractedType) setRepType(result.extractedType);
     setIsRedacting(false);
 
-    if (!result.ocrDone) {
-      showToast(
-        isAr
-          ? 'تعذر قراءة النص تلقائياً، تم تمويه المناطق الأساسية فقط. تأكد من الصورة قبل النشر'
-          : 'Text scan unavailable; only main zones were blurred. Check the image before publishing'
-      );
-      return;
-    }
     showToast(
-      isAr
-        ? 'تم فحص الوثيقة بالذكاء الاصطناعي (OCR) وتغطية ' + result.detectedCount + ' مناطق حساسة ضبابياً'
-        : 'AI OCR scanned document and blurred ' + result.detectedCount + ' sensitive zones'
+      result.ocrDone
+        ? isAr
+          ? 'تمت قراءة الوثيقة بالذكاء الاصطناعي! يرجى تظليل الصورة الشخصية والبيانات الحساسة بالضبابية الآن'
+          : 'AI OCR read document! Now blur the photo and sensitive numbers with the brush'
+        : isAr
+        ? 'يرجى استخدام فرشاة التمويه الضبابي لتغطية الصورة الشخصية والأرقام الحساسة قبل النشر'
+        : 'Please use the Blur Brush to cover photo and sensitive numbers before publishing'
     );
   };
 
-  // Publish Report to Supabase Cloud with Explicit Privacy Consent
+  // دالة نشر البلاغ: تمنع الرفع إذا وجدت صورة لم يتم تظليلها ضبابياً (Mandatory Redaction Gate)
   const handleReportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!repConsent) {
+    if (rawImage && !hasUserBlurred) {
       showToast(
         isAr
-          ? 'يرجى تأكيد الموافقة على سياسة الخصوصية ومعالجة البيانات'
-          : 'Please confirm data privacy consent'
+          ? '⚠️ ممنوع النشر! يرجى تظليل الصورة الشخصية والبيانات الحساسة بفرشاة الضبابية أولاً'
+          : '⚠️ Upload blocked! Please blur sensitive details with the Blur Brush first'
       );
+      return;
+    }
+    if (repStatus === 'found' && selectedQuestions.length < 2) {
+      showToast(isAr ? 'يرجى اختيار سؤالين على الأقل للتحقق من صاحب الوثيقة' : 'Select at least 2 verification questions');
+      return;
+    }
+    if (!repConsent) {
+      showToast(isAr ? 'يرجى تأكيد الموافقة على سياسة الخصوصية' : 'Please confirm data privacy consent');
       return;
     }
     if (repLast4.length !== 4 || !/^\d{4}$/.test(repLast4)) {
@@ -507,12 +642,13 @@ export function App() {
       return;
     }
     setSubmitting(true);
-    const activeUser = user || {
-      name: repName.trim() || 'مستخدم',
-      email: 'citizen@slf.gov',
-      role: 'user' as const,
-    };
+    const activeUser = user || { name: repName.trim() || 'مستخدم', email: 'citizen@slf.gov', role: 'user' as const };
     const otp = Math.floor(1000 + Math.random() * 9000).toString();
+    const claimStruct: ClaimPayload = {
+      questions: selectedQuestions,
+      decision: 'pending',
+    };
+
     const payload = {
       status: repStatus,
       doc_type: repType,
@@ -521,8 +657,8 @@ export function App() {
       city: repCity,
       doc_date: repDate,
       description: repExpiry ? 'Expiry: ' + repExpiry : '',
-      security_question: repQuestion.trim(),
-      security_answer: repAnswer.trim(),
+      security_question: JSON.stringify(claimStruct),
+      security_answer: '',
       image_url: repImage || null,
       report_status: 'open',
       handover_otp: otp,
@@ -542,23 +678,21 @@ export function App() {
         setRepName('');
         setRepLast4('');
         setRepExpiry('');
-        setRepAnswer('');
+        setRawImage('');
         setRepImage('');
+        setHasUserBlurred(false);
         setRepConsent(false);
-        showToast(isAr ? 'تم نشر البلاغ ومزامنته سحابياً بنجاح!' : 'Report published and synced!');
+        showToast(isAr ? 'تم نشر البلاغ المحمي ومزامنته سحابياً بنجاح!' : 'Protected report published!');
       } else {
-        const errText = await res.text();
-        showToast(isAr ? 'خطأ من الخادم: ' + errText : 'Server error: ' + errText);
+        showToast(isAr ? 'خطأ من الخادم أثناء الحفظ' : 'Server error');
       }
     } catch {
-      showToast(isAr ? 'تعذر الاتصال بالخادم، تحقق من الشبكة' : 'Network connection failed');
+      showToast(isAr ? 'تعذر الاتصال بالخادم' : 'Network error');
     } finally {
       setSubmitting(false);
     }
   };
-
-
-    // Open Document Detail Modal (Authenticated Claim Enforcement FR-07)
+  // فتح نافذة تفاصيل الوثيقة والمطالبة (يتطلب تسجيل الدخول)
   const openDocDetail = async (doc: DocRecord) => {
     if (!user) {
       showToast(
@@ -570,6 +704,8 @@ export function App() {
       return;
     }
     setSelectedDoc(doc);
+    const parsed = parseClaimData(doc);
+    setChosenClaimQ(parsed.questions[0] || '');
     setAnswerInput('');
     setOtpInput('');
     try {
@@ -583,32 +719,75 @@ export function App() {
     }
   };
 
-  // Verify Ownership via Security Question Gate
-  const verifySecurityAnswer = () => {
-    if (!selectedDoc) return;
-    const clean = (v: string) =>
-      v
-        .trim()
-        .toLowerCase()
-        .replace(/[أإآ]/g, 'ا')
-        .replace(/ة/g, 'ه')
-        .replace(/ى/g, 'ي')
-        .replace(/\s+/g, ' ');
-    const expected = clean(selectedDoc.security_answer || '');
-    const given = clean(answerInput);
-    if (!given || !expected) {
-      showToast(isAr ? 'يرجى كتابة الإجابة أولاً' : 'Please type your answer first');
+  // إرسال إجابة صاحب الوثيقة (مع إمكانية اختيار سؤال بديل) ليراجعها المُبلِّغ
+  const submitClaimAnswer = async () => {
+    if (!selectedDoc || !user) return;
+    if (!answerInput.trim()) {
+      showToast(isAr ? 'يرجى كتابة إجابتك أولاً' : 'Please type your answer first');
       return;
     }
-    if (given === expected) {
-      setUnlockedIds((prev) => [...prev, selectedDoc.id]);
-      showToast(isAr ? 'إجابة صحيحة! تم فتح المحادثة الآمنة' : 'Verified! Secure chat unlocked');
-    } else {
-      showToast(isAr ? 'إجابة غير مطابقة للسجل، حاول مرة أخرى' : 'Incorrect answer, try again');
+    const existing = parseClaimData(selectedDoc);
+    const updatedStruct: ClaimPayload = {
+      ...existing,
+      claimant_email: user.email,
+      claimant_name: user.name,
+      chosen_question: chosenClaimQ || existing.questions[0],
+      claimant_answer: answerInput.trim(),
+      decision: 'pending',
+    };
+
+    const res = await fetch(SUPABASE_URL + '/rest/v1/documents?id=eq.' + selectedDoc.id, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({
+        security_question: JSON.stringify(updatedStruct),
+        security_answer: answerInput.trim(),
+      }),
+    });
+
+    if (res.ok) {
+      await fetchDocs();
+      showToast(
+        isAr
+          ? 'تم إرسال إجابتك إلى الشخص الذي عثر على الوثيقة للمراجعة والموافقة!'
+          : 'Your answer has been sent to the finder for review!'
+      );
     }
   };
 
-  // Send In-Platform Secure Chat Message
+  // قرار المُبلِّغ (الذي وجد الوثيقة): قبول الإجابة لفتح المحادثة أو رفضها
+  const handleFinderDecision = async (decision: 'accepted' | 'rejected') => {
+    if (!selectedDoc) return;
+    const existing = parseClaimData(selectedDoc);
+    const updatedStruct: ClaimPayload = {
+      ...existing,
+      decision,
+    };
+
+    const res = await fetch(SUPABASE_URL + '/rest/v1/documents?id=eq.' + selectedDoc.id, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({
+        security_question: JSON.stringify(updatedStruct),
+        report_status: decision === 'accepted' ? 'matched' : 'open',
+      }),
+    });
+
+    if (res.ok) {
+      await fetchDocs();
+      showToast(
+        decision === 'accepted'
+          ? isAr
+            ? 'تم قبول إجابة المالك! فُتحت المحادثة الخاصة ورمز التسليم الآن'
+            : 'Claim accepted! Private chat & Handover OTP unlocked'
+          : isAr
+          ? 'تم رفض المطالبة لعدم تطابق البيانات مع الوثيقة'
+          : 'Claim rejected due to mismatch'
+      );
+    }
+  };
+
+  // إرسال رسالة داخل المحادثة الآمنة بين الطرفين
   const sendChatMessage = async () => {
     if (!selectedDoc || !user || !chatInput.trim()) return;
     const msgPayload = {
@@ -629,7 +808,7 @@ export function App() {
     }
   };
 
-  // Confirm Physical Handover via 4-Digit OTP
+  // تأكيد التسليم الفعلي عبر رمز OTP المكون من 4 أرقام وإصدار الشهادة
   const confirmHandoverOTP = async () => {
     if (!selectedDoc) return;
     if (otpInput.trim() === selectedDoc.handover_otp) {
@@ -642,15 +821,15 @@ export function App() {
       setSelectedDoc({ ...selectedDoc, report_status: 'resolved' });
       showToast(
         isAr
-          ? 'تم تأكيد تسليم الوثيقة بنجاح وتحديث الحالة إلى مسترجعة!'
-          : 'Handover verified! Status updated to Resolved.'
+          ? 'تم تأكيد تسليم الوثيقة بنجاح وإصدار شهادة الاستلام!'
+          : 'Handover verified! Official certificate issued.'
       );
     } else {
       showToast(isAr ? 'رمز التسليم (OTP) غير صحيح' : 'Invalid Handover OTP');
     }
   };
 
-  // Admin Verify / Approve Listing (FR-10)
+  // توثيق البلاغ من لوحة المدير
   const verifyDocumentAdmin = async (id: string) => {
     await fetch(SUPABASE_URL + '/rest/v1/documents?id=eq.' + id, {
       method: 'PATCH',
@@ -661,7 +840,7 @@ export function App() {
     showToast(isAr ? 'تم اعتماد وتوثيق البلاغ رسمياً ✓' : 'Listing verified & approved ✓');
   };
 
-  // Admin Delete Listing (FR-10)
+  // حذف البلاغ المخالف من لوحة المدير
   const deleteDocument = async (id: string) => {
     await fetch(SUPABASE_URL + '/rest/v1/documents?id=eq.' + id, {
       method: 'DELETE',
@@ -675,6 +854,10 @@ export function App() {
     const found = DOC_TYPES.find((t) => t.id === typeId);
     return found ? (isAr ? found.ar : found.en) : typeId;
   };
+
+  // ============================================================================
+  // 6. واجهة المستخدم الرسومية (JSX UI)
+  // ============================================================================
   return (
     <div className="min-h-screen bg-[#FAF7F2] text-[#2D0A12] font-sans overflow-x-hidden flex flex-col">
       {toast && (
@@ -763,7 +946,7 @@ export function App() {
               )}
             </div>
 
-            {user ? (
+              {user ? (
               <div className="flex items-center gap-1.5">
                 <span className="text-xs font-semibold bg-[#FAF7F2] border border-[#E8E0D5] px-2.5 py-1.5 rounded-lg truncate max-w-[90px]">
                   {user.name}
@@ -787,7 +970,7 @@ export function App() {
           </div>
         </div>
 
-            <div className="max-w-6xl mx-auto px-4 pb-2.5 flex items-center gap-2 overflow-x-auto">
+        <div className="max-w-6xl mx-auto px-4 pb-2.5 flex items-center gap-2 overflow-x-auto">
           <button
             onClick={() => setTab('browse')}
             className={
@@ -838,7 +1021,7 @@ export function App() {
                     </h2>
                     <p className="text-xs text-white/80 mt-0.5">
                       {isAr
-                        ? 'اضغط على أي بلاغ متطابق للإجابة على سؤال إثبات الملكية وبدء الاستلام.'
+                        ? 'اضغط على البلاغ المتطابق للإجابة على سؤال إثبات الملكية وبدء الاستلام.'
                         : 'Click a matched document to verify ownership and initiate handover.'}
                     </p>
                   </div>
@@ -899,7 +1082,9 @@ export function App() {
                   </option>
                 ))}
               </select>
-            </div>
+             </div>
+
+  {/* شبكة عرض بطاقات الوثائق المفقودة والمعثور عليها */}
             {loading ? (
               <div className="text-center py-12 text-sm text-[#6B1D2F] font-semibold">
                 {isAr ? 'جاري تحميل البلاغات من قاعدة البيانات السحابية...' : 'Loading records...'}
@@ -914,9 +1099,8 @@ export function App() {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {filteredDocs.map((doc) => {
-                  const hasMatch = smartMatches.some(
-                    (m) => m.lost.id === doc.id || m.found.id === doc.id
-                  );
+                  const hasMatch = smartMatches.some((m) => m.lost.id === doc.id || m.found.id === doc.id);
+                  const claimInfo = parseClaimData(doc);
                   return (
                     <div
                       key={doc.id}
@@ -924,11 +1108,7 @@ export function App() {
                     >
                       <div className="relative h-40 bg-[#FAF7F2] border-b border-[#E8E0D5] flex items-center justify-center overflow-hidden">
                         {doc.image_url ? (
-                          <img
-                            src={doc.image_url}
-                            alt="Protected Document"
-                            className="w-full h-full object-cover"
-                          />
+                          <img src={doc.image_url} alt="Protected Document" className="w-full h-full object-cover" />
                         ) : (
                           <div className="text-center p-4">
                             <EyeOff className="w-8 h-8 text-[#6B1D2F]/40 mx-auto mb-1" />
@@ -949,26 +1129,19 @@ export function App() {
                           }
                         >
                           {doc.report_status === 'resolved'
-                            ? isAr
-                              ? 'تم الاسترجاع ✓'
-                              : 'Resolved ✓'
+                            ? isAr ? 'تم الاسترجاع ✓' : 'Resolved ✓'
                             : doc.status === 'lost'
-                            ? isAr
-                              ? 'مفقود'
-                              : 'Lost'
-                            : isAr
-                            ? 'معثور عليه'
-                            : 'Found'}
+                            ? isAr ? 'مفقود' : 'Lost'
+                            : isAr ? 'معثور عليه' : 'Found'}
                         </span>
 
-                        {doc.report_status === 'matched' && (
-                          <span className="absolute top-3 end-3 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-700 text-white shadow-sm flex items-center gap-1">
-                            <BadgeCheck className="w-3 h-3" />
-                            {isAr ? 'موثق ✓' : 'Verified ✓'}
+                        {claimInfo.claimant_answer && claimInfo.decision === 'pending' && (
+                          <span className="absolute top-3 end-3 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-500 text-white shadow-sm">
+                            {isAr ? 'بانتظار موافقة المُبلِّغ' : 'Pending Review'}
                           </span>
                         )}
 
-                        {hasMatch && doc.report_status === 'open' && (
+                        {hasMatch && doc.report_status === 'open' && !claimInfo.claimant_answer && (
                           <span className="absolute top-3 end-3 px-2.5 py-1 rounded-full text-[10px] font-bold bg-white text-[#6B1D2F] border border-[#C59B27] shadow-sm flex items-center gap-1">
                             <Sparkles className="w-3 h-3 text-[#C59B27]" />
                             {isAr ? 'تطابق ذكي' : 'Smart Match'}
@@ -978,18 +1151,12 @@ export function App() {
 
                       <div className="p-4 space-y-2.5">
                         <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-[#6B1D2F]">
-                            {getDocLabel(doc.doc_type)}
-                          </span>
+                          <span className="text-xs font-bold text-[#6B1D2F]">{getDocLabel(doc.doc_type)}</span>
                           <span className="text-xs font-mono font-bold bg-[#FAF7F2] px-2 py-0.5 rounded border border-[#E8E0D5]">
                             ****{doc.last4}
                           </span>
                         </div>
-
-                        <h3 className="font-bold text-base text-[#2D0A12]">
-                          {formatPublicName(doc.full_name)}
-                        </h3>
-
+                        <h3 className="font-bold text-base text-[#2D0A12]">{formatPublicName(doc.full_name)}</h3>
                         <div className="flex items-center justify-between text-xs text-gray-600 pt-1">
                           <span className="flex items-center gap-1">
                             <MapPin className="w-3.5 h-3.5 text-[#6B1D2F]" />
@@ -1000,12 +1167,11 @@ export function App() {
                             {doc.doc_date}
                           </span>
                         </div>
-
                         <button
                           onClick={() => openDocDetail(doc)}
                           className="w-full mt-2 py-2.5 rounded-xl bg-[#6B1D2F] text-white text-xs font-bold hover:bg-[#521423] transition"
                         >
-                          {isAr ? 'التفاصيل وإثبات الملكية' : 'Details & Claim Verification'}
+                          {isAr ? 'التفاصيل وإثبات الملكية (هذه وثيقتي)' : 'Details & Claim Document'}
                         </button>
                       </div>
                     </div>
@@ -1015,6 +1181,8 @@ export function App() {
             )}
           </div>
         )}
+
+        {/* ================= التبويب الثاني: تقديم بلاغ جديد ================= */}
         {tab === 'report' && (
           <form
             onSubmit={handleReportSubmit}
@@ -1026,8 +1194,8 @@ export function App() {
               </h2>
               <p className="text-xs text-gray-600 mt-1">
                 {isAr
-                  ? 'ارفع صورة الوثيقة ليقوم الذكاء الاصطناعي بقراءتها وتعبئة الحقول وتمويه البيانات الحساسة ضبابياً.'
-                  : 'Upload document photo for AI OCR auto-fill and automatic Gaussian blur privacy protection.'}
+                  ? 'ارفع صورة الوثيقة ليقرأها الذكاء الاصطناعي، ثم ظلّل الصورة الشخصية والأرقام الحساسة بفرشاة الضبابية قبل النشر.'
+                  : 'Upload document for AI OCR scan, then use the Gaussian Blur brush to cover sensitive details.'}
               </p>
             </div>
 
@@ -1058,39 +1226,63 @@ export function App() {
               </button>
             </div>
 
-            <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#C59B27]/50 space-y-2">
+            {/* قسم رفع الصورة والتنبيه التحذيري وأداة الفرشاة الضبابية والممحاة */}
+            <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#C59B27]/50 space-y-2.5">
               <div className="flex items-center gap-2 text-xs font-bold text-[#6B1D2F]">
                 <ShieldCheck className="w-4 h-4 text-[#C59B27]" />
                 <span>
                   {isAr
-                    ? 'صورة الوثيقة (استخراج تلقائي للبيانات + تمويه ضبابي بالذكاء الاصطناعي)'
-                    : 'Document Photo (AI OCR Auto-Fill + Gaussian Blur)'}
+                    ? 'صورة الوثيقة (قراءة ذكية OCR + تمويه ضبابي يدوي إلزامي)'
+                    : 'Document Photo (Smart OCR + Mandatory Manual Blur)'}
                 </span>
               </div>
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleFileChange}
-                className="text-xs w-full"
-              />
+
+              <input type="file" accept="image/*" onChange={handleFileChange} className="text-xs w-full" />
+
               {isRedacting && (
                 <p className="text-xs text-[#6B1D2F] font-semibold">
-                  {isAr ? 'جاري قراءة الوثيقة بالذكاء الاصطناعي وتطبيق التمويه الضبابي...' : 'AI OCR scanning & blurring...'}
+                  {isAr ? 'جاري قراءة بيانات الوثيقة بالذكاء الاصطناعي (OCR)...' : 'Scanning document via AI OCR...'}
                 </p>
               )}
-              {repImage && (
-                <div className="space-y-1.5 pt-2">
-                  <ExtraMask src={repImage} onDone={setRepImage} />
-                  <p className="text-[11px] text-emerald-700 font-bold flex items-center gap-1">
+
+              {rawImage && (
+                <div className="space-y-2 pt-1">
+                  {/* شريط التنبيه الإلزامي فوق الصورة */}
+                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold flex items-start gap-2">
+                    <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      {isAr
+                        ? '⚠️ تنبيه هام: يرجى تظليل الصورة الشخصية والرقم القومي/الجامعي وتاريخ الميلاد بفرشاة الضبابية قبل النشر لحماية الخصوصية (لن يُسمح برفع الصورة بدون تغطية).'
+                        : '⚠️ Important: Please blur the portrait photo, full ID number, and birth date using the Blur Brush before publishing.'}
+                    </span>
+                  </div>
+
+                  <InteractiveBlurEditor
+                    originalSrc={rawImage}
+                    isAr={isAr}
+                    onUpdate={(finalUrl, blurred) => {
+                      setRepImage(finalUrl);
+                      setHasUserBlurred(blurred);
+                    }}
+                  />
+
+                  <p className={'text-[11px] font-bold flex items-center gap-1 ' + (hasUserBlurred ? 'text-emerald-700' : 'text-red-600')}>
                     <Lock className="w-3.5 h-3.5" />
-                    {isAr
-                      ? 'راجع الصورة: إذا بقي أي رقم أو نص ظاهر غير الاسم الأول والأخير، ارسم مربعاً فوقه بإصبعك لتغطيته'
-                      : 'Review: if any other text or number is visible, drag a box over it to cover it'}
+                    <span>
+                      {hasUserBlurred
+                        ? isAr
+                          ? '✓ تم تطبيق التمويه الضبابي بنجاح — يمكنك النشر الآن (أو استخدام الممحاة لتعديل أي جزء)'
+                          : '✓ Blur applied — ready to publish (or use Eraser to refine)'
+                        : isAr
+                        ? '✕ لم يتم تظليل البيانات الحساسة بعد — اسحب إصبعك أو الماوس لتغطيتها'
+                        : '✕ Sensitive areas not blurred yet — drag brush to cover them'}
+                    </span>
                   </p>
                 </div>
               )}
             </div>
 
+            {/* الحقول الأساسية للوثيقة */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-bold mb-1">
@@ -1126,7 +1318,7 @@ export function App() {
               </div>
             </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-bold mb-1">
                   {isAr ? 'اسم صاحب الوثيقة (يظهر الاسم الأول والأخير فقط)' : 'Document Holder Name'}
@@ -1183,36 +1375,41 @@ export function App() {
               </div>
             </div>
 
-            <div className="p-4 rounded-xl bg-[#6B1D2F]/5 border border-[#6B1D2F]/20 space-y-2.5">
-              <label className="block text-xs font-bold text-[#6B1D2F]">
-                {isAr
-                  ? 'سؤال إثبات الملكية (يُطرح على صاحب الوثيقة للتأكد أنه المالك الحقيقي قبل فتح المحادثة)'
-                  : 'Ownership Verification Question (Asked to claimant before unlocking chat)'}
-              </label>
-              <select
-                value={repQuestion}
-                onChange={(e) => setRepQuestion(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-white text-xs"
-              >
-                {SECURITY_PRESETS_AR.map((q, i) => (
-                  <option key={i} value={q}>
-                    {q}
-                  </option>
-                ))}
-              </select>
-
-              <label className="block text-xs font-bold">
-                {isAr ? 'الإجابة الصحيحة (تُحفظ بسرية للتحقق)' : 'Expected Secret Answer'}
-              </label>
-              <input
-                type="text"
-                required
-                value={repAnswer}
-                onChange={(e) => setRepAnswer(e.target.value)}
-                placeholder={isAr ? 'اكتب الإجابة المدونة في الوثيقة...' : 'Enter exact verification answer...'}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-white text-xs"
-              />
-            </div>
+            {/* اختيار سؤالين أو ثلاثة جاهزة حسب نوع الوثيقة (بدون كتابة الإجابة) */}
+            {repStatus === 'found' && (
+              <div className="p-4 rounded-xl bg-[#6B1D2F]/5 border border-[#6B1D2F]/20 space-y-2.5">
+                <label className="block text-xs font-bold text-[#6B1D2F]">
+                  {isAr
+                    ? 'اختر سؤالين أو ثلاثة للتحقق من صاحب الوثيقة (لن تحتاج لكتابة الإجابة لأن الوثيقة بيدك):'
+                    : 'Select 2 or 3 verification questions for the owner (no need to type answers):'}
+                </label>
+                <div className="space-y-1.5">
+                  {(QUESTIONS_BY_DOC_TYPE[repType] || QUESTIONS_BY_DOC_TYPE.default).map((q, idx) => {
+                    const checked = selectedQuestions.includes(q);
+                    return (
+                      <label
+                        key={idx}
+                        className="flex items-center gap-2 text-xs bg-white p-2.5 rounded-xl border border-[#E8E0D5] cursor-pointer hover:bg-[#FAF7F2]"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            if (checked) {
+                              setSelectedQuestions(selectedQuestions.filter((item) => item !== q));
+                            } else if (selectedQuestions.length < 3) {
+                              setSelectedQuestions([...selectedQuestions, q]);
+                            }
+                          }}
+                          className="accent-[#6B1D2F]"
+                        />
+                        <span>{q}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <label className="flex items-start gap-2 text-xs text-gray-700 bg-[#FAF7F2] p-3 rounded-xl border border-[#E8E0D5] cursor-pointer">
               <input
@@ -1239,17 +1436,14 @@ export function App() {
               className="w-full py-3 rounded-xl bg-[#6B1D2F] text-white font-bold text-sm hover:bg-[#521423] transition"
             >
               {submitting
-                ? isAr
-                  ? 'جاري الحفظ والمزامنة...'
-                  : 'Publishing...'
-                : isAr
-                ? 'نشر البلاغ المحمي الآن'
-                : 'Publish Protected Report'}
+                ? isAr ? 'جاري الحفظ والمزامنة...' : 'Publishing...'
+                : isAr ? 'نشر البلاغ المحمي الآن' : 'Publish Protected Report'}
             </button>
           </form>
         )}
-        
-               {tab === 'admin' && (
+
+        {/* ================= التبويب الثالث: لوحة تحكم المدير المطورة ================= */}
+        {tab === 'admin' && (
           <div className="space-y-4">
             {user?.role !== 'admin' ? (
               <form
@@ -1264,11 +1458,7 @@ export function App() {
                     localStorage.setItem('slf_user', JSON.stringify(adminObj));
                     showToast(isAr ? 'تم تسجيل الدخول كمدير النظام بنجاح' : 'Logged in as Administrator');
                   } else {
-                    showToast(
-                      isAr
-                        ? 'بيانات الدخول غير صحيحة'
-                        : 'Invalid credentials'
-                    );
+                    showToast(isAr ? 'بيانات الدخول غير صحيحة' : 'Invalid credentials');
                   }
                 }}
                 className="max-w-md mx-auto bg-white rounded-2xl border border-[#E8E0D5] p-6 space-y-4 shadow-sm"
@@ -1279,107 +1469,184 @@ export function App() {
                     {isAr ? 'تسجيل دخول مدير النظام' : 'Administrator Login'}
                   </h2>
                   <p className="text-xs text-gray-500">
-                    {isAr
-                      ? 'أدخل اسم المستخدم وكلمة المرور للوصول إلى لوحة التحكم الكاملة'
-                      : 'Enter admin credentials to access full governance panel'}
+                    {isAr ? 'أدخل بيانات المدير للوصول إلى لوحة التحكم والإحصائيات' : 'Enter admin credentials'}
                   </p>
                 </div>
-
                 <div>
-                  <label className="block text-xs font-bold mb-1">
-                    {isAr ? 'اسم المستخدم' : 'Username'}
-                  </label>
-                  <input
-                    name="adminUser"
-                    type="text"
-                    required
-                    placeholder="admin"
-                    className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
-                  />
+                  <label className="block text-xs font-bold mb-1">{isAr ? 'اسم المستخدم' : 'Username'}</label>
+                  <input name="adminUser" type="text" required placeholder="admin" className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs" />
                 </div>
-
                 <div>
-                  <label className="block text-xs font-bold mb-1">
-                    {isAr ? 'كلمة المرور' : 'Password'}
-                  </label>
-                  <input
-                    name="adminPass"
-                    type="password"
-                    required
-                    placeholder="••••••••"
-                    className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs"
-                  />
+                  <label className="block text-xs font-bold mb-1">{isAr ? 'كلمة المرور' : 'Password'}</label>
+                  <input name="adminPass" type="password" required placeholder="••••••••" className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-[#FAF7F2] text-xs" />
                 </div>
-
-                <button
-                  type="submit"
-                  className="w-full py-2.5 rounded-xl bg-[#6B1D2F] text-white text-xs font-bold hover:bg-[#521423]"
-                >
+                <button type="submit" className="w-full py-2.5 rounded-xl bg-[#6B1D2F] text-white text-xs font-bold hover:bg-[#521423]">
                   {isAr ? 'دخول لوحة الإدارة' : 'Login to Admin Panel'}
                 </button>
-
               </form>
             ) : (
               <>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {/* 5 بطاقات إحصائية ذكية */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                   <div className="bg-white p-4 rounded-2xl border border-[#E8E0D5]">
                     <span className="text-xs text-gray-500">{isAr ? 'إجمالي البلاغات' : 'Total Reports'}</span>
                     <p className="text-2xl font-bold text-[#6B1D2F] mt-1">{docs.length}</p>
                   </div>
                   <div className="bg-white p-4 rounded-2xl border border-[#E8E0D5]">
-                    <span className="text-xs text-gray-500">{isAr ? 'وثائق مفقودة' : 'Lost Cases'}</span>
+                    <span className="text-xs text-gray-500">{isAr ? 'مفقودات مفتوحة' : 'Open Lost'}</span>
                     <p className="text-2xl font-bold text-[#6B1D2F] mt-1">
-                      {docs.filter((d) => d.status === 'lost').length}
+                      {docs.filter((d) => d.status === 'lost' && d.report_status !== 'resolved').length}
                     </p>
                   </div>
                   <div className="bg-white p-4 rounded-2xl border border-[#E8E0D5]">
-                    <span className="text-xs text-gray-500">{isAr ? 'وثائق معثور عليها' : 'Found Cases'}</span>
+                    <span className="text-xs text-gray-500">{isAr ? 'معثور عليها' : 'Open Found'}</span>
                     <p className="text-2xl font-bold text-[#C59B27] mt-1">
-                      {docs.filter((d) => d.status === 'found').length}
+                      {docs.filter((d) => d.status === 'found' && d.report_status !== 'resolved').length}
                     </p>
                   </div>
                   <div className="bg-white p-4 rounded-2xl border border-[#E8E0D5]">
-                    <span className="text-xs text-gray-500">{isAr ? 'تم استرجاعها بنجاح' : 'Resolved'}</span>
+                    <span className="text-xs text-gray-500">{isAr ? 'قيد مراجعة المالك' : 'Pending Claims'}</span>
+                    <p className="text-2xl font-bold text-amber-600 mt-1">
+                      {docs.filter((d) => {
+                        const c = parseClaimData(d);
+                        return Boolean(c.claimant_answer) && c.decision === 'pending';
+                      }).length}
+                    </p>
+                  </div>
+                  <div className="bg-white p-4 rounded-2xl border border-[#E8E0D5] col-span-2 sm:col-span-1">
+                    <span className="text-xs text-gray-500">{isAr ? 'تم التسليم بشهادة' : 'Resolved'}</span>
                     <p className="text-2xl font-bold text-emerald-700 mt-1">
                       {docs.filter((d) => d.report_status === 'resolved').length}
                     </p>
                   </div>
                 </div>
 
-                <div className="bg-white rounded-2xl border border-[#E8E0D5] overflow-hidden">
-                  <div className="p-4 border-b border-[#E8E0D5] font-bold text-sm text-[#6B1D2F]">
-                    {isAr ? 'إدارة واعتماد البلاغات السحابية' : 'Cloud Records Approval & Moderation'}
+                {/* أشرطة تحليل بصرية لتوزيع البلاغات ونسبة نجاح الاسترجاع */}
+                <div className="bg-white p-4 rounded-2xl border border-[#E8E0D5] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-bold text-sm text-[#6B1D2F]">
+                      {isAr ? 'تحليل توزيع الوثائق ونسبة الاسترجاع' : 'Document Distribution & Recovery Rate'}
+                    </h3>
+                    <span className="px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 font-bold text-xs border border-emerald-200">
+                      {isAr ? 'نسبة النجاح: ' : 'Recovery Rate: '}
+                      {docs.length > 0
+                        ? Math.round((docs.filter((d) => d.report_status === 'resolved').length / docs.length) * 100)
+                        : 0}
+                      %
+                    </span>
                   </div>
-                  <div className="divide-y divide-[#E8E0D5]">
-                    {docs.map((d) => (
-                      <div key={d.id} className="p-3.5 flex items-center justify-between gap-2 text-xs">
-                        <div>
-                          <span className="font-bold">{formatPublicName(d.full_name)}</span>{' '}
-                          <span className="text-gray-500">
-                            ({getDocLabel(d.doc_type)} • ****{d.last4} • {d.city})
-                          </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {DOC_TYPES.slice(0, 6).map((t) => {
+                      const count = docs.filter((d) => d.doc_type === t.id).length;
+                      const pct = docs.length > 0 ? Math.round((count / docs.length) * 100) : 0;
+                      return (
+                        <div key={t.id} className="space-y-1">
+                          <div className="flex justify-between text-[11px] font-semibold">
+                            <span>{isAr ? t.ar : t.en}</span>
+                            <span className="text-[#6B1D2F]">{count} ({pct}%)</span>
+                          </div>
+                          <div className="w-full h-2 bg-[#FAF7F2] rounded-full overflow-hidden border border-[#E8E0D5]">
+                            <div className="h-full bg-[#6B1D2F] rounded-full" style={{ width: pct + '%' }} />
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            onClick={() => verifyDocumentAdmin(d.id)}
-                            className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 font-bold hover:bg-emerald-100 flex items-center gap-1"
-                            title="Verify"
-                          >
-                            <BadgeCheck className="w-3.5 h-3.5" />
-                            <span>{isAr ? 'توثيق' : 'Verify'}</span>
-                          </button>
-                          <button
-                            onClick={() => deleteDocument(d.id)}
-                            className="p-2 rounded-lg text-red-600 hover:bg-red-50"
-                            title="Delete"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
+
+                          {/* جدول إدارة البلاغات مع الفلاتر السريعة ومعاينة الصور */}
+                <div className="bg-white rounded-2xl border border-[#E8E0D5] overflow-hidden">
+                  <div className="p-4 border-b border-[#E8E0D5] flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-sm text-[#6B1D2F]">
+                      {isAr ? 'إدارة واعتماد البلاغات السحابية' : 'Cloud Records Approval & Moderation'}
+                    </span>
+                    <div className="flex flex-wrap gap-1.5 text-[11px]">
+                      {[
+                        { id: 'all', label: isAr ? 'الكل' : 'All' },
+                        { id: 'unverified', label: isAr ? 'غير موثق' : 'Unverified' },
+                        { id: 'pending_claim', label: isAr ? 'قيد المراجعة' : 'Pending Claims' },
+                        { id: 'resolved', label: isAr ? 'تم التسليم' : 'Resolved' },
+                      ].map((f) => (
+                        <button
+                          key={f.id}
+                          onClick={() => setAdminFilter(f.id as any)}
+                          className={
+                            'px-2.5 py-1 rounded-lg font-bold transition ' +
+                            (adminFilter === f.id
+                              ? 'bg-[#6B1D2F] text-white'
+                              : 'bg-[#FAF7F2] text-[#2D0A12] border border-[#E8E0D5]')
+                          }
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-[#E8E0D5]">
+                    {docs
+                      .filter((d) => {
+                        if (adminFilter === 'unverified') return d.report_status === 'open';
+                        if (adminFilter === 'pending_claim') {
+                          const c = parseClaimData(d);
+                          return Boolean(c.claimant_answer) && c.decision === 'pending';
+                        }
+                        if (adminFilter === 'resolved') return d.report_status === 'resolved';
+                        return true;
+                      })
+                      .map((d) => (
+                        <div key={d.id} className="p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div>
+                            <span className="font-bold">{formatPublicName(d.full_name)}</span>{' '}
+                            <span className="text-gray-500">
+                              ({getDocLabel(d.doc_type)} • ****{d.last4} • {d.city})
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {d.image_url && (
+                              <button
+                                onClick={() => setAdminPreviewImg(d.image_url!)}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#FAF7F2] border border-[#E8E0D5] text-[#6B1D2F] font-bold hover:bg-[#E8E0D5]/50 flex items-center gap-1"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>{isAr ? 'معاينة الصورة' : 'Preview'}</span>
+                              </button>
+                            )}
+                            <button
+                              onClick={() => verifyDocumentAdmin(d.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 font-bold hover:bg-emerald-100 flex items-center gap-1"
+                            >
+                              <BadgeCheck className="w-3.5 h-3.5" />
+                              <span>{isAr ? 'توثيق' : 'Verify'}</span>
+                            </button>
+                            <button
+                              onClick={() => deleteDocument(d.id)}
+                              className="p-2 rounded-lg text-red-600 hover:bg-red-50"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+
+                {/* نافذة معاينة الصورة المموهة للمدير */}
+                {adminPreviewImg && (
+                  <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+                    <div className="bg-white rounded-2xl max-w-md w-full p-4 space-y-3">
+                      <div className="flex items-center justify-between border-b border-[#E8E0D5] pb-2">
+                        <span className="font-bold text-xs text-[#6B1D2F]">
+                          {isAr ? 'فحص جودة التمويه وحماية الخصوصية' : 'Privacy Blur Inspection'}
+                        </span>
+                        <button onClick={() => setAdminPreviewImg(null)}>
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <img src={adminPreviewImg} alt="Admin Inspection" className="w-full max-h-80 object-contain rounded-xl" />
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -1388,30 +1655,22 @@ export function App() {
 
       <footer className="bg-white border-t border-[#E8E0D5] py-4 px-4 text-center text-xs text-gray-600 flex flex-col sm:flex-row items-center justify-center gap-2">
         <span>
-          {isAr
-            ? 'نظام المفقودات والوثائق الذكي © 2026 — جميع الحقوق محفوظة'
-            : 'Smart Lost & Found System © 2026 — All Rights Reserved'}
+          {isAr ? 'نظام المفقودات والوثائق الذكي © 2026 — جميع الحقوق محفوظة' : 'Smart Lost & Found System © 2026'}
         </span>
-        <button
-          onClick={() => setPrivacyModal(true)}
-          className="text-[#6B1D2F] font-bold underline"
-        >
+        <button onClick={() => setPrivacyModal(true)} className="text-[#6B1D2F] font-bold underline">
           {isAr ? 'سياسة الخصوصية وحماية البيانات (GDPR)' : 'Privacy & Data Protection Policy'}
         </button>
       </footer>
 
-       {authModal && (
+      {/* نافذة تسجيل الدخول وإنشاء الحساب */}
+      {authModal && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-sm w-full p-5 border border-[#E8E0D5] space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-base text-[#6B1D2F]">
                 {authMode === 'signup'
-                  ? isAr
-                    ? 'إنشاء حساب جديد'
-                    : 'Create New Account'
-                  : isAr
-                  ? 'تسجيل الدخول'
-                  : 'Sign In'}
+                  ? isAr ? 'إنشاء حساب جديد' : 'Create New Account'
+                  : isAr ? 'تسجيل الدخول' : 'Sign In'}
               </h3>
               <button onClick={() => setAuthModal(false)}>
                 <X className="w-4 h-4" />
@@ -1421,9 +1680,7 @@ export function App() {
             <form onSubmit={handleAuthSubmit} className="space-y-3">
               {authMode === 'signup' && (
                 <div>
-                  <label className="block text-xs font-bold mb-1">
-                    {isAr ? 'الاسم الكامل' : 'Full Name'}
-                  </label>
+                  <label className="block text-xs font-bold mb-1">{isAr ? 'الاسم الكامل' : 'Full Name'}</label>
                   <input
                     type="text"
                     required
@@ -1436,9 +1693,7 @@ export function App() {
               )}
 
               <div>
-                <label className="block text-xs font-bold mb-1">
-                  {isAr ? 'البريد الإلكتروني' : 'Email Address'}
-                </label>
+                <label className="block text-xs font-bold mb-1">{isAr ? 'البريد الإلكتروني' : 'Email Address'}</label>
                 <input
                   type="email"
                   required
@@ -1450,9 +1705,7 @@ export function App() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold mb-1">
-                  {isAr ? 'كلمة المرور' : 'Password'}
-                </label>
+                <label className="block text-xs font-bold mb-1">{isAr ? 'كلمة المرور' : 'Password'}</label>
                 <input
                   type="password"
                   required
@@ -1474,28 +1727,17 @@ export function App() {
                   />
                   <span>
                     {isAr ? 'أوافق على ' : 'I agree to the '}
-                    <button
-                      type="button"
-                      onClick={() => setPrivacyModal(true)}
-                      className="text-[#6B1D2F] font-bold underline"
-                    >
+                    <button type="button" onClick={() => setPrivacyModal(true)} className="text-[#6B1D2F] font-bold underline">
                       {isAr ? 'سياسة الخصوصية وحماية البيانات' : 'Privacy & Data Protection Policy'}
                     </button>
                   </span>
                 </label>
               )}
 
-              <button
-                type="submit"
-                className="w-full py-2.5 rounded-xl bg-[#6B1D2F] text-white font-bold text-xs"
-              >
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-[#6B1D2F] text-white font-bold text-xs">
                 {authMode === 'signup'
-                  ? isAr
-                    ? 'تسجيل الحساب والدخول'
-                    : 'Register & Continue'
-                  : isAr
-                  ? 'دخول'
-                  : 'Login'}
+                  ? isAr ? 'تسجيل الحساب والدخول' : 'Register & Continue'
+                  : isAr ? 'دخول' : 'Login'}
               </button>
             </form>
 
@@ -1506,14 +1748,9 @@ export function App() {
                 className="text-[#6B1D2F] font-semibold underline"
               >
                 {authMode === 'signup'
-                  ? isAr
-                    ? 'لديك حساب؟ سجل الدخول'
-                    : 'Already have an account?'
-                  : isAr
-                  ? 'إنشاء حساب جديد'
-                  : 'Create an account'}
+                  ? isAr ? 'لديك حساب؟ سجل الدخول' : 'Already have an account?'
+                  : isAr ? 'إنشاء حساب جديد' : 'Create an account'}
               </button>
-
               <button
                 type="button"
                 onClick={() => {
@@ -1529,6 +1766,7 @@ export function App() {
         </div>
       )}
 
+      {/* نافذة سياسة الخصوصية */}
       {privacyModal && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-5 border border-[#E8E0D5] space-y-3">
@@ -1544,8 +1782,8 @@ export function App() {
             <div className="text-xs text-gray-700 space-y-2 leading-relaxed">
               <p>
                 {isAr
-                  ? '1. المعالجة المحلية بالذكاء الاصطناعي: يتم تمويه الصور الشخصية والأرقام الحساسة داخل متصفحك قبل رفعها للسحابة.'
-                  : '1. Client-Side AI Redaction: Portraits and sensitive ID numbers are blurred locally in your browser prior to cloud storage.'}
+                  ? '1. التمويه الضبابي المحلي: يتم تغطية الصور الشخصية والأرقام الحساسة بضبابية Gaussian Blur داخل متصفحك قبل النشر.'
+                  : '1. Local Gaussian Blur: Portraits and sensitive numbers are blurred in your browser before publishing.'}
               </p>
               <p>
                 {isAr
@@ -1554,181 +1792,245 @@ export function App() {
               </p>
               <p>
                 {isAr
-                  ? '3. التحقق الآمن والتسليم: التواصل يتم داخل المنصة دون كشف أرقام الهواتف، ويُؤكد التسليم عبر رمز OTP سري.'
-                  : '3. Secure Claim & Handover: In-platform encrypted chat protects phone numbers, and handover requires a 4-digit OTP.'}
+                  ? '3. التحقق بموافقة المُبلِّغ والتسليم: يجيب المالك على سؤال التحقق ويراجعه المُبلِّغ قبل فتح المحادثة، ويُؤكد التسليم برمز OTP.'
+                  : '3. Finder-Approved Claim & Handover: Finder verifies owner answers before unlocking chat, and handover uses a 4-digit OTP.'}
               </p>
             </div>
-            <button
-              onClick={() => setPrivacyModal(false)}
-              className="w-full py-2 rounded-xl bg-[#6B1D2F] text-white text-xs font-bold"
-            >
+            <button onClick={() => setPrivacyModal(false)} className="w-full py-2 rounded-xl bg-[#6B1D2F] text-white text-xs font-bold">
               {isAr ? 'فهمت ذلك' : 'Understood'}
             </button>
           </div>
         </div>
       )}
-      {selectedDoc && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 border border-[#E8E0D5] space-y-4">
-            <div className="flex items-center justify-between border-b border-[#E8E0D5] pb-3">
-              <div>
-                <span className="text-xs font-bold text-[#6B1D2F]">
-                  {getDocLabel(selectedDoc.doc_type)} • ****{selectedDoc.last4}
-                </span>
-                <h3 className="font-bold text-base flex items-center gap-1.5">
-                  <span>{formatPublicName(selectedDoc.full_name)}</span>
-                  {selectedDoc.report_status === 'matched' && (
-                    <BadgeCheck className="w-4 h-4 text-emerald-700" />
-                  )}
-                </h3>
-              </div>
-              <button onClick={() => setSelectedDoc(null)}>
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      {/* نافذة تفاصيل الوثيقة: إثبات الملكية وموافقة المُبلِّغ والمحادثة ورمز OTP */}
+      {selectedDoc && (() => {
+        const claimData = parseClaimData(selectedDoc);
+        const isFinder = user?.email === selectedDoc.reporter_email;
+        const isAccepted = claimData.decision === 'accepted' || selectedDoc.report_status === 'resolved';
 
-            {selectedDoc.image_url && (
-              <img
-                src={selectedDoc.image_url}
-                alt="Protected Document"
-                className="w-full max-h-52 object-contain rounded-xl border border-[#E8E0D5] bg-[#FAF7F2]"
-              />
-            )}
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 border border-[#E8E0D5] space-y-4">
+              <div className="flex items-center justify-between border-b border-[#E8E0D5] pb-3">
+                <div>
+                  <span className="text-xs font-bold text-[#6B1D2F]">
+                    {getDocLabel(selectedDoc.doc_type)} • ****{selectedDoc.last4}
+                  </span>
+                  <h3 className="font-bold text-base flex items-center gap-1.5">
+                    <span>{formatPublicName(selectedDoc.full_name)}</span>
+                    {selectedDoc.report_status === 'matched' && <BadgeCheck className="w-4 h-4 text-emerald-700" />}
+                  </h3>
+                </div>
+                <button onClick={() => setSelectedDoc(null)}>
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
 
-            <div className="grid grid-cols-2 gap-2 text-xs bg-[#FAF7F2] p-3 rounded-xl border border-[#E8E0D5]">
-              <div>
-                <span className="text-gray-500">{isAr ? 'المدينة:' : 'City:'}</span>{' '}
-                <strong>{selectedDoc.city}</strong>
+              {selectedDoc.image_url && (
+                <img
+                  src={selectedDoc.image_url}
+                  alt="Protected Document"
+                  className="w-full max-h-52 object-contain rounded-xl border border-[#E8E0D5] bg-[#FAF7F2]"
+                />
+              )}
+
+              <div className="grid grid-cols-2 gap-2 text-xs bg-[#FAF7F2] p-3 rounded-xl border border-[#E8E0D5]">
+                <div>
+                  <span className="text-gray-500">{isAr ? 'المدينة:' : 'City:'}</span> <strong>{selectedDoc.city}</strong>
+                </div>
+                <div>
+                  <span className="text-gray-500">{isAr ? 'التاريخ:' : 'Date:'}</span> <strong>{selectedDoc.doc_date}</strong>
+                </div>
+                {selectedDoc.description && (
+                  <div className="col-span-2 text-[11px] text-[#6B1D2F] font-semibold">{selectedDoc.description}</div>
+                )}
               </div>
-              <div>
-                <span className="text-gray-500">{isAr ? 'التاريخ:' : 'Date:'}</span>{' '}
-                <strong>{selectedDoc.doc_date}</strong>
-              </div>
-              {selectedDoc.description && (
-                <div className="col-span-2 text-[11px] text-[#6B1D2F] font-semibold">
-                  {selectedDoc.description}
+
+              {isFinder && isAccepted && selectedDoc.report_status !== 'resolved' && (
+                <div className="p-3 rounded-xl bg-[#C59B27]/15 border border-[#C59B27] flex items-center justify-between text-xs">
+                  <span className="font-bold text-[#2D0A12]">
+                    {isAr ? 'رمز التسليم السري الخاص بك (OTP):' : 'Your Secret Handover OTP:'}
+                  </span>
+                  <span className="font-mono font-bold text-base text-[#6B1D2F] tracking-widest">
+                    {selectedDoc.handover_otp}
+                  </span>
                 </div>
               )}
-            </div>
 
-            {user?.email === selectedDoc.reporter_email && selectedDoc.report_status !== 'resolved' && (
-              <div className="p-3 rounded-xl bg-[#C59B27]/15 border border-[#C59B27] flex items-center justify-between text-xs">
-                <span className="font-bold text-[#2D0A12]">
-                  {isAr ? 'رمز التسليم السري الخاص بك (OTP):' : 'Your Secret Handover OTP:'}
-                </span>
-                <span className="font-mono font-bold text-base text-[#6B1D2F] tracking-widest">
-                  {selectedDoc.handover_otp}
-                </span>
-              </div>
-            )}
-
-            {!unlockedIds.includes(selectedDoc.id) && user?.email !== selectedDoc.reporter_email ? (
-              <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#6B1D2F]/30 space-y-2.5">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-[#6B1D2F]">
-                  <KeyRound className="w-4 h-4" />
-                  <span>{isAr ? 'إثبات الملكية مطلوب لفتح المحادثة:' : 'Ownership Verification Required:'}</span>
-                </div>
-                <p className="text-xs font-semibold text-gray-800">{selectedDoc.security_question}</p>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={answerInput}
-                    onChange={(e) => setAnswerInput(e.target.value)}
-                    placeholder={isAr ? 'اكتب الإجابة هنا...' : 'Enter answer...'}
-                    className="flex-1 px-3 py-2 rounded-xl border border-[#E8E0D5] bg-white text-xs"
-                  />
-                  <button
-                    onClick={verifySecurityAnswer}
-                    className="px-4 py-2 rounded-xl bg-[#6B1D2F] text-white text-xs font-bold"
-                  >
-                    {isAr ? 'تحقق' : 'Verify'}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="border border-[#E8E0D5] rounded-xl p-3 bg-[#FAF7F2] space-y-2">
-                  <h4 className="text-xs font-bold text-[#6B1D2F]">
-                    {isAr ? 'المحادثة الداخلية الآمنة (دون كشف أرقام الهواتف)' : 'Secure In-Platform Chat'}
-                  </h4>
-                  <div className="max-h-36 overflow-y-auto space-y-1.5 text-xs">
-                    {messages.length === 0 ? (
-                      <p className="text-gray-400 text-center py-2">
-                        {isAr ? 'ابدأ المحادثة لتنسيق مكان التسليم الآمن' : 'Start chatting to arrange handover'}
-                      </p>
-                    ) : (
-                      messages.map((m) => (
-                        <div key={m.id} className="bg-white p-2 rounded-lg border border-[#E8E0D5]">
-                          <span className="font-bold text-[#6B1D2F]">{m.sender_name}: </span>
-                          <span>{m.text}</span>
-                        </div>
-                      ))
-                    )}
+              {isFinder && !isAccepted && (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 space-y-2.5 text-xs">
+                  <div className="font-bold text-amber-950 flex items-center gap-1.5">
+                    <KeyRound className="w-4 h-4 text-amber-700" />
+                    <span>{isAr ? 'مراجعة طلبات المطالبة (قارن الإجابة بالوثيقة التي بيدك):' : 'Review Claimant Answer:'}</span>
                   </div>
-                  <div className="flex gap-2 pt-1">
+                  {!claimData.claimant_answer ? (
+                    <p className="text-gray-600">
+                      {isAr ? 'لم يرسل أي صاحب وثيقة إجابة على أسئلتك حتى الآن.' : 'No claim answers submitted yet.'}
+                    </p>
+                  ) : (
+                    <div className="bg-white p-3 rounded-xl border border-amber-200 space-y-2">
+                      <p><strong>{isAr ? 'المُطالِب:' : 'Claimant:'}</strong> {claimData.claimant_name}</p>
+                      <p><strong>{isAr ? 'السؤال المختار:' : 'Question:'}</strong> {claimData.chosen_question}</p>
+                      <p className="text-[#6B1D2F] font-bold"><strong>{isAr ? 'إجابته:' : 'Answer:'}</strong> {claimData.claimant_answer}</p>
+                      <div className="flex gap-2 pt-1">
+                        <button onClick={() => handleFinderDecision('accepted')} className="flex-1 py-2 rounded-lg bg-emerald-700 text-white font-bold">
+                          {isAr ? 'قبول وفتح الدردشة ✓' : 'Accept & Unlock Chat ✓'}
+                        </button>
+                        <button onClick={() => handleFinderDecision('rejected')} className="flex-1 py-2 rounded-lg bg-red-600 text-white font-bold">
+                          {isAr ? 'رفض المطالبة ✕' : 'Reject Claim ✕'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {!isFinder && !isAccepted && (
+                <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#6B1D2F]/30 space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#6B1D2F]">
+                    <KeyRound className="w-4 h-4" />
+                    <span>
+                      {isAr
+                        ? 'هذه وثيقتي — اختر سؤالاً وأجب عليه ليراجعه الشخص الذي وجدها:'
+                        : 'This is my document — pick a question to verify ownership:'}
+                    </span>
+                  </div>
+
+                  <select
+                    value={chosenClaimQ}
+                    onChange={(e) => setChosenClaimQ(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[#E8E0D5] bg-white text-xs font-semibold"
+                  >
+                    {claimData.questions.map((q, idx) => (
+                      <option key={idx} value={q}>
+                        {isAr ? 'سؤال ' + (idx + 1) + ': ' + q : 'Question ' + (idx + 1) + ': ' + q}
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="flex gap-2">
                     <input
                       type="text"
-                      value={chatInput}
-                      onChange={(e) => setChatInput(e.target.value)}
-                      placeholder={isAr ? 'اكتب رسالتك هنا...' : 'Type message...'}
-                      className="flex-1 px-3 py-1.5 rounded-lg border border-[#E8E0D5] bg-white text-xs"
+                      value={answerInput}
+                      onChange={(e) => setAnswerInput(e.target.value)}
+                      placeholder={isAr ? 'اكتب إجابتك هنا (أو اختر سؤالاً بديلاً)...' : 'Enter your answer...'}
+                      className="flex-1 px-3 py-2 rounded-xl border border-[#E8E0D5] bg-white text-xs"
                     />
                     <button
-                      onClick={sendChatMessage}
-                      className="px-3 py-1.5 rounded-lg bg-[#6B1D2F] text-white"
+                      onClick={submitClaimAnswer}
+                      className="px-4 py-2 rounded-xl bg-[#6B1D2F] text-white text-xs font-bold"
                     >
-                      <Send className="w-3.5 h-3.5" />
+                      {isAr ? 'إرسال للمراجعة' : 'Send'}
                     </button>
                   </div>
-                </div>
 
-                {selectedDoc.report_status !== 'resolved' && (
-                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
-                    <p className="text-xs font-bold text-emerald-900">
+                  {claimData.claimant_email === user?.email && claimData.decision === 'pending' && (
+                    <p className="text-[11px] text-amber-700 font-bold">
                       {isAr
-                        ? 'تأكيد التسليم الفعلي (أدخل رمز التسليم OTP المكون من 4 أرقام):'
-                        : 'Confirm Physical Handover (Enter 4-digit OTP):'}
+                        ? '⏳ إجابتك مرسلة الآن وبانتظار مراجعة وقبول الشخص الذي وجد الوثيقة.'
+                        : '⏳ Your answer is pending review by the finder.'}
                     </p>
-                    <div className="flex gap-2">
+                  )}
+                  {claimData.claimant_email === user?.email && claimData.decision === 'rejected' && (
+                    <p className="text-[11px] text-red-600 font-bold">
+                      {isAr
+                        ? '✕ تم رفض الإجابة السابقة؛ يمكنك اختيار سؤال بديل وإعادة المحاولة.'
+                        : '✕ Previous answer rejected; try an alternative question.'}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {isAccepted && (
+                <div className="space-y-3">
+                  <div className="border border-[#E8E0D5] rounded-xl p-3 bg-[#FAF7F2] space-y-2">
+                    <h4 className="text-xs font-bold text-[#6B1D2F]">
+                      {isAr ? 'المحادثة الداخلية الآمنة (تمت الموافقة ✓)' : 'Secure In-Platform Chat (Approved ✓)'}
+                    </h4>
+                    <div className="max-h-36 overflow-y-auto space-y-1.5 text-xs">
+                      {messages.length === 0 ? (
+                        <p className="text-gray-400 text-center py-2">
+                          {isAr ? 'ابدأ المحادثة لتنسيق مكان التسليم الآمن' : 'Start chatting to arrange handover'}
+                        </p>
+                      ) : (
+                        messages.map((m) => (
+                          <div key={m.id} className="bg-white p-2 rounded-lg border border-[#E8E0D5]">
+                            <span className="font-bold text-[#6B1D2F]">{m.sender_name}: </span>
+                            <span>{m.text}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <div className="flex gap-2 pt-1">
                       <input
                         type="text"
-                        maxLength={4}
-                        value={otpInput}
-                        onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
-                        placeholder="0000"
-                        className="w-28 px-3 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-mono text-center"
+                        value={chatInput}
+                        onChange={(e) => setChatInput(e.target.value)}
+                        placeholder={isAr ? 'اكتب رسالتك هنا...' : 'Type message...'}
+                        className="flex-1 px-3 py-1.5 rounded-lg border border-[#E8E0D5] bg-white text-xs"
                       />
                       <button
-                        onClick={confirmHandoverOTP}
-                        className="px-4 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold"
+                        onClick={sendChatMessage}
+                        className="px-3 py-1.5 rounded-lg bg-[#6B1D2F] text-white"
                       >
-                        {isAr ? 'تأكيد الاستلام ✓' : 'Confirm Handover ✓'}
+                        <Send className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
-                )}
-                              {selectedDoc.report_status === 'resolved' && (
-                  <div className="p-4 rounded-xl bg-gradient-to-br from-[#FAF7F2] to-emerald-50 border-2 border-[#C59B27] space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between font-bold text-[#6B1D2F]">
-                      <span>{isAr ? 'شهادة إثبات تسليم وثيقة رسمية' : 'Official Handover Certificate'}</span>
-                      <BadgeCheck className="w-5 h-5 text-emerald-700" />
+
+                  {selectedDoc.report_status !== 'resolved' && (
+                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
+                      <p className="text-xs font-bold text-emerald-900">
+                        {isAr
+                          ? 'تأكيد التسليم الفعلي (أدخل رمز التسليم OTP المكون من 4 أرقام):'
+                          : 'Confirm Physical Handover (Enter 4-digit OTP):'}
+                      </p>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          maxLength={4}
+                          value={otpInput}
+                          onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
+                          placeholder="0000"
+                          className="w-28 px-3 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs font-mono text-center"
+                        />
+                        <button
+                          onClick={confirmHandoverOTP}
+                          className="px-4 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold"
+                        >
+                          {isAr ? 'تأكيد الاستلام ✓' : 'Confirm Handover ✓'}
+                        </button>
+                      </div>
                     </div>
-                    <p className="text-gray-700">
-                      {isAr ? 'تم توثيق استلام الوثيقة بنجاح عبر رمز OTP المعتمد.' : 'Document handover verified via authorized OTP.'}
-                    </p>
-                    <p className="font-mono text-[11px] text-gray-500">
-                      REF: SLF-{selectedDoc.id.slice(0, 8).toUpperCase()} • {new Date().toLocaleDateString()}
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
+                  )}
+
+                  {selectedDoc.report_status === 'resolved' && (
+                    <div className="p-4 rounded-xl bg-gradient-to-br from-[#FAF7F2] to-emerald-50 border-2 border-[#C59B27] space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between font-bold text-[#6B1D2F]">
+                        <span>{isAr ? 'شهادة إثبات تسليم وثيقة رسمية' : 'Official Handover Certificate'}</span>
+                        <BadgeCheck className="w-5 h-5 text-emerald-700" />
+                      </div>
+                      <p className="text-gray-700">
+                        {isAr
+                          ? 'تم توثيق استلام الوثيقة بنجاح عبر رمز OTP المعتمد.'
+                          : 'Document handover verified via authorized OTP.'}
+                      </p>
+                      <p className="font-mono text-[11px] text-gray-500">
+                        REF: SLF-{selectedDoc.id.slice(0, 8).toUpperCase()} • {new Date().toLocaleDateString()}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }
 
 export default App;
+
+
 
