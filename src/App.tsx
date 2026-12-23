@@ -220,12 +220,18 @@ async function analyzeDocumentWithOCR(file: File): Promise<{
             else if (/تأمين|صحي|insurance|health/i.test(fullText)) extractedType = 'Health Insurance';
             else if (/بطاقة|هوية|قومي|national|identity/i.test(fullText)) extractedType = 'National ID';
 
+        // تحويل الأرقام العربية إلى إنجليزية وتجاهل التواريخ الثلاثية لاستخراج آخر 4 أرقام من رقم الوثيقة الحقيقي
             const latin = fullText.replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d).toString());
-            const numMatches = latin.match(/\d[\d\s-]{5,}\d/g);
+            const noDates = latin.replace(/\b\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b/g, ' ');
+            const numMatches = noDates.match(/\b\d{4,10}(?:-\d{3,10})?\b|\b\d{6,16}\b/g);
             if (numMatches && numMatches.length > 0) {
-              const longest = numMatches.sort((a, b) => b.length - a.length)[0];
-              extractedLast4 = longest.replace(/\D/g, '').slice(-4);
+              const bestId = numMatches
+                .map((m) => m.replace(/\D/g, ''))
+                .filter((digits) => digits.length >= 6)
+                .sort((a, b) => b.length - a.length)[0];
+              if (bestId) extractedLast4 = bestId.slice(-4);
             }
+
           }
         } catch {}
 
@@ -394,16 +400,33 @@ function InteractiveBlurEditor({
           const pt = getCoords(e);
           applyBrush(pt.x, pt.y);
         }}
+
+       // فحص بكسلات الصورة بعد الممحاة والتأكد من تظليل تفاصيل حقيقية (الوجه أو الأرقام) وليس مكاناً أبيض فارغاً
         onPointerUp={() => {
           if (!isDrawingRef.current) return;
           isDrawingRef.current = false;
-          if (canvasRef.current) {
-            onUpdate(
-              canvasRef.current.toDataURL('image/jpeg', 0.78),
-              strokeCountRef.current > 3
-            );
+          const c = canvasRef.current;
+          const orig = origImgRef.current;
+          if (c && orig) {
+            const tc = document.createElement('canvas');
+            tc.width = 100;
+            tc.height = 100;
+            const tctx = tc.getContext('2d')!;
+            tctx.drawImage(orig, 0, 0, 100, 100);
+            const d1 = tctx.getImageData(0, 0, 100, 100).data;
+            tctx.drawImage(c, 0, 0, 100, 100);
+            const d2 = tctx.getImageData(0, 0, 100, 100).data;
+            let changedPixels = 0;
+            for (let i = 0; i < d1.length; i += 4) {
+              if (Math.abs(d1[i] - d2[i]) + Math.abs(d1[i + 1] - d2[i + 1]) > 25) {
+                changedPixels++;
+              }
+            }
+            // يشترط تغير ألوان بكسلات حقيقية (وجه أو نصوص) وليس مجرد مساحة بيضاء فارغة
+            onUpdate(c.toDataURL('image/jpeg', 0.78), changedPixels >= 280);
           }
         }}
+
       />
     </div>
   );
